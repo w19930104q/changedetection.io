@@ -89,6 +89,18 @@
                     <div class="add-watch-option-group" id="watch-group-tag">
                         {{ render_field(form.tags, value=active_tag_title, placeholder=_("Watch group / tag"), class="transparent-field") }}
                     </div>
+                    {% if monitor_templates %}
+                    <div class="add-watch-option-group" id="add-watch-monitor-template">
+                        <label for="monitor_template_uuid"><strong>{{ _('Monitor template') }}</strong></label>
+                        <select id="monitor_template_uuid" name="monitor_template_uuid" class="pure-input-1">
+                            <option value="">{{ _('No template') }}</option>
+                            {% for template in monitor_templates %}
+                            <option value="{{ template.uuid }}" {% if request.args.get('template') == template.uuid %}selected{% endif %}>{{ template.name }}</option>
+                            {% endfor %}
+                        </select>
+                        <span class="pure-form-message-inline">{{ _('Applies an independent copy of its notifications, filters and headers.') }}</span>
+                    </div>
+                    {% endif %}
 
                     <div class="add-watch-option-group" id="add-watch-submit-row">
                         {{ render_nolabel_field(form.watch_submit_button, title=_("Watch this URL!")) }}

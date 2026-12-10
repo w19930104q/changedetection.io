@@ -329,6 +329,7 @@ def validate_openapi_request(operation_id, validate_get=False):
 # Import all API resources
 from .Watch import Watch, WatchHistory, WatchSingleHistory, WatchHistoryDiff, CreateWatch, WatchFavicon
 from .Tags import Tags, Tag
+from .MonitorTemplates import MonitorTemplates, MonitorTemplate, MonitorTemplateWatch
 from .Import import Import
 from .SystemInfo import SystemInfo
 from .Spec import Spec

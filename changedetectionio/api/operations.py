@@ -114,11 +114,26 @@ def create_watch(datastore, data):
     """Create a watch from API-style JSON (`url` required, `tag` = comma separated tag names). Returns its uuid."""
     from changedetectionio import processors
     from changedetectionio.api import strip_internal_api_fields
+    from changedetectionio.monitor_templates import merge_template_config
     from changedetectionio.validate_url import is_safe_valid_url
 
     # Silently discard `__`-prefixed transient/internal keys (not part of the public schema).
     data = strip_internal_api_fields(data)
     url = (data.get('url') or '').strip()
+
+    # Apply a monitor template as the initial configuration. Explicit request fields
+    # overlay the snapshot; the stored template itself is never referenced afterward.
+    template_reference = (
+        data.pop('monitor_template_uuid', None)
+        or data.pop('monitor_template_id', None)
+        or data.pop('template_uuid', None)
+        or data.pop('template_id', None)
+    )
+    if template_reference:
+        template_config = datastore.get_monitor_template_config(str(template_reference))
+        if template_config is None:
+            raise ApiError(f"Monitor template not found: {template_reference}", 404)
+        data = merge_template_config(template_config, data)
 
     from changedetectionio.api.Watch import validate_jinja2_templates
     error = validate_jinja2_templates(data)

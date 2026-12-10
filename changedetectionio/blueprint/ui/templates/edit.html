@@ -97,6 +97,22 @@
     </div>
 
     <div class="box-wrap inner">
+        <details class="monitor-template-save-box" style="margin: 0 0 1em; padding: 0.75em 1em; border: 1px solid var(--color-border-table-cell, #ddd); border-radius: 6px;">
+            <summary><strong>{{ _('Save notification, filter and header settings as a monitor template') }}</strong></summary>
+            <form class="pure-form" method="POST"
+                  action="{{ url_for('monitor_templates.save_from_watch', watch_uuid=uuid) }}"
+                  style="margin-top: 0.75em;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <div class="pure-control-group" style="display:flex; gap:0.5em; flex-wrap:wrap; align-items:center;">
+                    <input type="text" name="name" required maxlength="200" class="pure-input-1"
+                           style="flex:1 1 260px;" value="{{ watch.label or '' }}"
+                           placeholder="{{ _('Template name') }}" aria-label="{{ _('Template name') }}">
+                    <button type="submit" class="pure-button pure-button-secondary">{{ _('Save as template') }}</button>
+                    <a class="pure-button button-secondary" href="{{ url_for('monitor_templates.index') }}">{{ _('Manage templates') }}</a>
+                </div>
+                <div class="pure-form-message">{{ _('This stores a snapshot. Templates applied to future monitors are independent copies; editing the template later does not change this watch.') }}</div>
+            </form>
+        </details>
         <form class="pure-form pure-form-stacked"
               action="{{ url_for('ui.ui_edit.edit_page', uuid=uuid, next = request.args.get('next'), unpause_on_save = request.args.get('unpause_on_save'), tag = request.args.get('tag')) }}" method="POST">
              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

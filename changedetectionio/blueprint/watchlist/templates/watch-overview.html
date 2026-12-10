@@ -176,6 +176,18 @@ window.watchOverviewI18n = {
             <label for="{{ form.tags.id }}">{{ _('Group') }}</label>
             {{ form.tags(value=active_tag_titles, placeholder=_("Watch group / tag")) }}
         </div>
+        {% if monitor_templates %}
+        <div class="add-watch-option-group" id="quick-watch-monitor-template">
+            <label for="monitor_template_uuid">{{ _('Monitor template') }}</label>
+            <select id="monitor_template_uuid" name="monitor_template_uuid" class="pure-input-1">
+                <option value="">{{ _('No template') }}</option>
+                {% for template in monitor_templates %}
+                <option value="{{ template.uuid }}" {% if request.args.get('template') == template.uuid %}selected{% endif %}>{{ template.name }}</option>
+                {% endfor %}
+            </select>
+            <span class="pure-form-message-inline">{{ _('Copies notifications, filters and headers into this new monitor.') }}</span>
+        </div>
+        {% endif %}
         <div class="add-watch-option-group" id="quick-watch-processor-type">
             {{ render_simple_field(form.processor) }}
         </div>

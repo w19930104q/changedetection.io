@@ -47,6 +47,9 @@ from changedetectionio.flask_babel_backport import BabelWithPluralBackport
 from changedetectionio.api import (
     CreateWatch,
     Import,
+    MonitorTemplate,
+    MonitorTemplates,
+    MonitorTemplateWatch,
     Notifications,
     Spec,
     SystemInfo,
@@ -1269,6 +1272,61 @@ def changedetection_app(config=None, datastore_o=None):
         resource_class_kwargs={'datastore': datastore, 'update_q': update_q},
     )
 
+    watch_api.add_resource(
+        MonitorTemplates,
+        '/api/v1/monitor-templates',
+        '/api/v1/monitor_templates',
+        '/api/v1/monitor-template',
+        endpoint='monitor_templates_collection',
+        resource_class_kwargs={'datastore': datastore},
+    )
+
+    watch_api.add_resource(
+        MonitorTemplate,
+        '/api/v1/monitor-templates/<uuid_str:uuid>',
+        '/api/v1/monitor_templates/<uuid_str:uuid>',
+        '/api/v1/monitor-template/<uuid_str:uuid>',
+        endpoint='monitor_template_item',
+        resource_class_kwargs={'datastore': datastore},
+    )
+
+    watch_api.add_resource(
+        MonitorTemplateWatch,
+        '/api/v1/monitor-templates/<uuid_str:uuid>/watch',
+        '/api/v1/monitor-templates/<uuid_str:uuid>/create-watch',
+        '/api/v1/monitor-templates/<uuid_str:uuid>/apply',
+        '/api/v1/monitor-templates/<uuid_str:uuid>/create',
+        '/api/v1/monitor_templates/<uuid_str:uuid>/watch',
+        endpoint='monitor_template_watch',
+        resource_class_kwargs={'datastore': datastore},
+    )
+
+    # Short generic aliases for clients that refer to the feature as "templates".
+    watch_api.add_resource(
+        MonitorTemplates,
+        '/api/v1/templates',
+        '/api/v1/template',
+        endpoint='generic_monitor_templates_collection',
+        resource_class_kwargs={'datastore': datastore},
+    )
+
+    watch_api.add_resource(
+        MonitorTemplate,
+        '/api/v1/templates/<uuid_str:uuid>',
+        '/api/v1/template/<uuid_str:uuid>',
+        endpoint='generic_monitor_template_item',
+        resource_class_kwargs={'datastore': datastore},
+    )
+
+    watch_api.add_resource(
+        MonitorTemplateWatch,
+        '/api/v1/templates/<uuid_str:uuid>/watch',
+        '/api/v1/templates/<uuid_str:uuid>/apply',
+        '/api/v1/template/<uuid_str:uuid>/watch',
+        endpoint='generic_monitor_template_watch',
+        resource_class_kwargs={'datastore': datastore},
+    )
+
     watch_api.add_resource(Search, '/api/v1/search', resource_class_kwargs={'datastore': datastore})
 
     # For monitoring: what is waiting to be sent, and what failed
@@ -1746,6 +1804,13 @@ def changedetection_app(config=None, datastore_o=None):
     import changedetectionio.blueprint.tags as tags
 
     app.register_blueprint(tags.construct_blueprint(datastore), url_prefix='/tags')
+
+    import changedetectionio.blueprint.monitor_templates as monitor_templates
+
+    app.register_blueprint(
+        monitor_templates.construct_blueprint(datastore, update_q, queuedWatchMetaData),
+        url_prefix='/monitor-templates',
+    )
 
     import changedetectionio.blueprint.check_proxies as check_proxies
 

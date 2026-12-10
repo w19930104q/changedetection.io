@@ -107,6 +107,12 @@ def construct_blueprint(datastore: ChangeDetectionStore, update_q, queuedWatchMe
         if include_filters:
             extras['include_filters'] = include_filters
 
+        # The selected monitor template is resolved inside datastore.add_watch(), which
+        # deep-copies its config and removes this control key before storing the watch.
+        monitor_template_uuid = request.form.get('monitor_template_uuid', '').strip()
+        if monitor_template_uuid:
+            extras['monitor_template_uuid'] = monitor_template_uuid
+
         # If a live preview was fetched on the Add Watch page, promote that snapshot
         # (screenshot + xpath) into the new watch instead of re-fetching. Works for both
         # "Watch" and "Edit & Watch"; falls back to a normal add if the snapshot expired.

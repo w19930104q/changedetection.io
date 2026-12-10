@@ -14,6 +14,7 @@ from flask_wtf.file import MultipleFileField, FileAllowed
 from loguru import logger
 
 from changedetectionio.flask_app import login_optionally_required
+from changedetectionio.monitor_templates import TEMPLATE_FILENAME
 
 # Maximum total size of the uploaded zip file(s). Override via env var MAX_RESTORE_UPLOAD_MB.
 _MAX_UPLOAD_BYTES = int(os.getenv("MAX_RESTORE_UPLOAD_MB", 256)) * 1024 * 1024
@@ -73,6 +74,18 @@ def import_from_zip(zip_stream, datastore, include_groups, include_groups_replac
                 if not member_dest.startswith(resolved_dest + os.sep) and member_dest != resolved_dest:
                     raise ValueError(f"Zip Slip path traversal detected in backup archive: {member.filename!r}")
                 zf.extract(member, tmpdir)
+
+        # Restore the standalone monitor-template library before scanning UUID
+        # directories; templates are not UUID entity directories and have no watch/tag.
+        restored_template_file = os.path.join(tmpdir, TEMPLATE_FILENAME)
+        if os.path.isfile(restored_template_file):
+            shutil.copy2(
+                restored_template_file,
+                os.path.join(datastore.datastore_path, TEMPLATE_FILENAME),
+            )
+            datastore._load_monitor_templates()
+            logger.info("Restore: monitor templates restored")
+
         logger.debug("Restore: zip extracted, scanning UUID directories")
 
         for entry in os.scandir(tmpdir):

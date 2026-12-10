@@ -86,6 +86,14 @@
         </a>
     </li>
     <li class="action-sidebar-li">
+        <a href="{{ url_for('monitor_templates.index') }}"
+           class="action-sidebar-item {% if ep.startswith('monitor_templates.') %}active{% endif %}"
+           title="{{ _('Monitor templates') }}">
+            <i data-feather="bookmark" class="action-icon"></i>
+            <span class="action-label">{{ _('Monitor templates') }}</span>
+        </a>
+    </li>
+    <li class="action-sidebar-li">
       <a href="{{ url_for('imports.import_page') }}"
            class="action-sidebar-item {% if ep.startswith('imports.') %}active{% endif %}"
            title="{{ _('Import lists of web pages') }}">

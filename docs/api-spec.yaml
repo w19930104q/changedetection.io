@@ -120,6 +120,12 @@ tags:
       availability, application version details, and base URL configuration.
 
 
+  - name: Monitor Templates
+    description: |
+      Reusable snapshots of notification settings, filters and request headers.
+      Applying a template to a new watch copies its configuration into that watch;
+      later template edits do not affect watches already created from the template.
+
   - name: Plugin API Extensions
     description: |
       ## How Processor Plugins Extend the API
@@ -304,6 +310,14 @@ components:
         API key for authentication. You can find your API key in the changedetection.io dashboard under Settings > API.
         
         Enter your API key in the "Authorize" button above to automatically populate all code examples.
+
+  responses:
+    Error:
+      description: Error response
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
 
   schemas:
     NotificationQueueItem:
@@ -893,6 +907,15 @@ components:
         - type: 'object'
           required:
             - url
+          properties:
+            monitor_template_uuid:
+              type: string
+              format: uuid
+              nullable: true
+              description: |
+                Optional monitor template to apply. The template's notification, filter and
+                header settings are deep-copied into the new watch before explicit request
+                fields are overlaid. The watch does not retain a reference to the template.
 
     UpdateWatch:
       allOf:
@@ -1161,6 +1184,59 @@ components:
         description: Path to snapshot file
       description: Dictionary of timestamps and snapshot paths
 
+    MonitorTemplateConfig:
+      type: object
+      description: |
+        The copied configuration snapshot. Only notification, filter and request-header
+        settings are stored in a monitor template.
+      properties:
+        notification_urls:
+          type: array
+          items: {type: string}
+          maxItems: 100
+        notification_title: {type: [string, 'null'], maxLength: 5000}
+        notification_body: {type: [string, 'null'], maxLength: 5000}
+        notification_format:
+          type: string
+          enum: ['text', 'html', 'htmlcolor', 'markdown', 'System default']
+        notification_muted: {type: boolean}
+        notification_screenshot: {type: boolean}
+        filter_failure_notification_send: {type: boolean}
+        include_filters: {type: array, items: {type: string}}
+        subtractive_selectors: {type: array, items: {type: string}}
+        ignore_text: {type: array, items: {type: string}}
+        trigger_text: {type: array, items: {type: string}}
+        text_should_not_be_present: {type: array, items: {type: string}}
+        extract_text: {type: array, items: {type: string}}
+        extract_lines_containing: {type: array, items: {type: string}}
+        trim_text_whitespace: {type: boolean}
+        sort_text_alphabetically: {type: boolean}
+        remove_duplicate_lines: {type: boolean}
+        check_unique_lines: {type: boolean}
+        strip_ignored_lines: {type: [boolean, 'null']}
+        filter_text_added: {type: boolean}
+        filter_text_removed: {type: boolean}
+        filter_text_replaced: {type: boolean}
+        conditions:
+          type: [array, object, 'null']
+        conditions_match_logic: {type: string, enum: [ALL, ANY]}
+        headers:
+          type: object
+          additionalProperties: {type: string}
+      additionalProperties: false
+
+    MonitorTemplate:
+      type: object
+      required: [uuid, name, config]
+      properties:
+        uuid: {type: string, format: uuid, readOnly: true}
+        name: {type: string, maxLength: 200}
+        description: {type: string, maxLength: 2000}
+        date_created: {type: integer, readOnly: true}
+        date_modified: {type: integer, readOnly: true}
+        config:
+          $ref: '#/components/schemas/MonitorTemplateConfig'
+
     Error:
       type: object
       properties:
@@ -1169,6 +1245,133 @@ components:
           description: Error message
 
 paths:
+  /monitor-templates:
+    get:
+      operationId: listMonitorTemplates
+      tags: [Monitor Templates]
+      summary: List monitor templates
+      description: Return monitor templates keyed by UUID.
+      responses:
+        '200':
+          description: Monitor templates
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  $ref: '#/components/schemas/MonitorTemplate'
+    post:
+      operationId: createMonitorTemplate
+      tags: [Monitor Templates]
+      summary: Create a monitor template
+      description: Store a snapshot of notification, filter and request-header settings.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string, maxLength: 200}
+                description: {type: string, maxLength: 2000}
+                config:
+                  $ref: '#/components/schemas/MonitorTemplateConfig'
+      responses:
+        '201':
+          description: Created template
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MonitorTemplate'
+        '400':
+          $ref: '#/components/responses/Error'
+
+  /monitor-templates/{uuid}:
+    parameters:
+      - name: uuid
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      operationId: getMonitorTemplate
+      tags: [Monitor Templates]
+      summary: Get a monitor template
+      responses:
+        '200':
+          description: Monitor template
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MonitorTemplate'
+        '404':
+          $ref: '#/components/responses/Error'
+    put:
+      operationId: updateMonitorTemplate
+      tags: [Monitor Templates]
+      summary: Update a monitor template
+      description: Editing a template does not change watches created from it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string, maxLength: 200}
+                description: {type: string, maxLength: 2000}
+                config:
+                  $ref: '#/components/schemas/MonitorTemplateConfig'
+      responses:
+        '200':
+          description: Updated template
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MonitorTemplate'
+        '404':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteMonitorTemplate
+      tags: [Monitor Templates]
+      summary: Delete a monitor template
+      responses:
+        '204':
+          description: Template deleted
+        '404':
+          $ref: '#/components/responses/Error'
+
+  /monitor-templates/{uuid}/watch:
+    post:
+      operationId: createWatchFromMonitorTemplate
+      tags: [Monitor Templates]
+      summary: Create a watch from a monitor template
+      description: The template configuration is deep-copied into the new watch. Request body fields override the copied template values.
+      parameters:
+        - name: uuid
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWatch'
+      responses:
+        '201':
+          description: Created watch UUID
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  uuid: {type: string, format: uuid}
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+
   /watch:
     get:
       operationId: listWatches

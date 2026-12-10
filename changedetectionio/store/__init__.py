@@ -34,6 +34,16 @@ except ImportError:
     HAS_ORJSON = False
 
 from ..processors import get_custom_watch_obj_for_processor, find_processors
+from ..monitor_templates import (
+    TEMPLATE_FILENAME,
+    MONITOR_TEMPLATE_FIELD_SET,
+    MonitorTemplateError,
+    MonitorTemplateNotFound,
+    extract_template_config,
+    merge_template_config,
+    new_monitor_template,
+    normalize_template_config,
+)
 
 # Import the base class and helpers
 from .file_saving_datastore import (FileSavingDataStore, load_all_watches, load_all_tags, load_watch_from_file,
@@ -58,6 +68,10 @@ class ChangeDetectionStore(DatastoreUpdatesMixin, FileSavingDataStore):
     def __init__(self, datastore_path="/datastore", include_default_watches=True, version_tag="0.0.0"):
         # Initialize parent class
         super().__init__()
+
+        # Monitor templates are value snapshots kept in one small JSON file. The lock
+        # is the same process-wide datastore lock used by watches and tags.
+        self._monitor_templates = {}
 
         # Should only be active for docker
         # logging.basicConfig(filename='/dev/stdout', level=logging.INFO)
@@ -191,6 +205,67 @@ class ChangeDetectionStore(DatastoreUpdatesMixin, FileSavingDataStore):
 
         # Rehydrate any remaining tags from settings (legacy/fallback)
         self._rehydrate_tags()
+
+        # Load reusable monitor templates. They are independent snapshots and are
+        # not referenced by watches after a template is applied.
+        self._load_monitor_templates()
+
+    def _monitor_templates_path(self):
+        return os.path.join(self.datastore_path, TEMPLATE_FILENAME)
+
+    def _load_monitor_templates(self):
+        """Load monitor templates from ``monitor-templates.json``."""
+        templates = {}
+        template_path = self._monitor_templates_path()
+        if not os.path.isfile(template_path):
+            self._monitor_templates = templates
+            self.__data['monitor_templates'] = self._monitor_templates
+            return
+
+        try:
+            with open(template_path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+        except (OSError, json.JSONDecodeError) as e:
+            logger.error(f"Failed to load monitor templates {template_path}: {e}")
+            self._monitor_templates = templates
+            return
+
+        raw_templates = raw.get("templates", raw) if isinstance(raw, dict) else {}
+        if not isinstance(raw_templates, dict):
+            logger.error("Monitor templates file has an invalid top-level structure; ignoring it")
+            self._monitor_templates = templates
+            return
+
+        for template_id, template_data in raw_templates.items():
+            if not isinstance(template_data, dict):
+                continue
+            try:
+                template = new_monitor_template(
+                    name=template_data.get("name", template_id),
+                    config=template_data.get("config", {}),
+                    template_id=template_data.get("uuid") or template_id,
+                    description=template_data.get("description", ""),
+                )
+                if template_data.get("date_created"):
+                    template["date_created"] = int(template_data["date_created"])
+                if template_data.get("date_modified"):
+                    template["date_modified"] = int(template_data["date_modified"])
+                templates[template["uuid"]] = template
+            except (MonitorTemplateError, TypeError, ValueError) as e:
+                logger.warning(f"Skipping invalid monitor template {template_id}: {e}")
+
+        self._monitor_templates = templates
+        self.__data['monitor_templates'] = self._monitor_templates
+        logger.info(f"Loaded {len(templates)} monitor templates")
+
+    def _save_monitor_templates_locked(self):
+        """Persist templates. Caller must hold ``self.lock``."""
+        save_json_atomic(
+            self._monitor_templates_path(),
+            {"version": 1, "templates": self._monitor_templates},
+            label="monitor templates",
+            max_size_mb=5,
+        )
 
     def reload_state(self, datastore_path, include_default_watches, version_tag):
         """
@@ -752,6 +827,25 @@ class ChangeDetectionStore(DatastoreUpdatesMixin, FileSavingDataStore):
         apply_extras = deepcopy(extras)
         apply_extras['tags'] = [] if not apply_extras.get('tags') else apply_extras.get('tags')
 
+        # Every creation path can pass a template reference in extras. Resolve it here so
+        # API, UI, import and direct store callers all get the same snapshot/deep-copy
+        # semantics. The reference itself is never stored on the watch.
+        template_reference = (
+            apply_extras.pop('monitor_template_uuid', None)
+            or apply_extras.pop('monitor_template_id', None)
+            or apply_extras.pop('template_uuid', None)
+            or apply_extras.pop('template_id', None)
+        )
+        if template_reference:
+            template_extras = self.apply_monitor_template(template_reference, apply_extras)
+            if template_extras is None:
+                logger.error(f"add_watch: monitor template '{template_reference}' does not exist")
+                if has_request_context():
+                    flash(gettext("Monitor template not found."), 'error')
+                return None
+            apply_extras = template_extras
+            apply_extras['tags'] = [] if not apply_extras.get('tags') else apply_extras.get('tags')
+
         # Was it a share link? try to fetch the data
         if (url.startswith("https://changedetection.io/share/")):
             import requests
@@ -1172,6 +1266,134 @@ class ChangeDetectionStore(DatastoreUpdatesMixin, FileSavingDataStore):
         # Save tag to its own tag.json file instead of settings
         new_tag.commit()
         return new_uuid
+
+    # ============================================================================
+    # Monitor template management
+    # ============================================================================
+
+    def list_monitor_templates(self):
+        """Return all templates as detached deep copies, sorted by name."""
+        with self.lock:
+            templates = deepcopy(list(self._monitor_templates.values()))
+        templates.sort(key=lambda item: (item.get("name") or "").casefold())
+        return templates
+
+    def get_monitor_template(self, template_id):
+        """Return one template as a detached deep copy, or ``None``."""
+        if not template_id:
+            return None
+        with self.lock:
+            template = self._monitor_templates.get(str(template_id))
+            return deepcopy(template) if template is not None else None
+
+    def get_monitor_template_config(self, template_id):
+        """Return a template's config as a detached deep copy, or ``None``."""
+        template = self.get_monitor_template(template_id)
+        return deepcopy(template["config"]) if template else None
+
+    def add_monitor_template(self, name, config=None, description="", template_id=None):
+        """Create and persist a monitor template. Returns the detached template."""
+        template = new_monitor_template(
+            name=name,
+            config=config,
+            template_id=template_id,
+            description=description,
+        )
+        with self.lock:
+            self._monitor_templates[template["uuid"]] = template
+            self._save_monitor_templates_locked()
+        return deepcopy(template)
+
+    # Descriptive alias used by the API/operation layer.
+    create_monitor_template = add_monitor_template
+
+    def save_monitor_template_from_watch(self, watch_uuid, name=None, description=""):
+        """Snapshot a watch's notification, filter and header settings as a template."""
+        watch = self.data["watching"].get(watch_uuid)
+        if not watch:
+            return None
+        template_name = (name or "").strip() or getattr(watch, "label", None) or f"Template {watch_uuid[:8]}"
+        return self.add_monitor_template(
+            name=template_name,
+            config=extract_template_config(watch),
+            description=description,
+        )
+
+    def update_monitor_template(self, template_id, updates):
+        """Update a template's name/description/config and persist it."""
+        updates = updates or {}
+        with self.lock:
+            existing = self._monitor_templates.get(str(template_id))
+            if not existing:
+                raise MonitorTemplateNotFound(f"No monitor template exists with UUID {template_id}")
+
+            if "name" in updates:
+                validated = new_monitor_template(name=updates.get("name"), config={})
+                existing["name"] = validated["name"]
+
+            if "description" in updates:
+                existing["description"] = str(updates.get("description") or "")[:2000]
+
+            if "config" in updates:
+                config_updates = updates.get("config")
+            else:
+                config_updates = {key: value for key, value in updates.items()
+                                  if key in MONITOR_TEMPLATE_FIELD_SET}
+
+            if config_updates is not None:
+                if not isinstance(config_updates, dict):
+                    raise MonitorTemplateError("Template config must be an object.")
+                merged_config = deepcopy(existing.get("config", {}))
+                merged_config.update(normalize_template_config(config_updates))
+                existing["config"] = normalize_template_config(merged_config)
+
+            existing["date_modified"] = int(time.time())
+            self._save_monitor_templates_locked()
+            return deepcopy(existing)
+
+    def delete_monitor_template(self, template_id):
+        """Delete a template. Returns False when it did not exist."""
+        with self.lock:
+            if str(template_id) not in self._monitor_templates:
+                return False
+            del self._monitor_templates[str(template_id)]
+            self._save_monitor_templates_locked()
+            return True
+
+    def apply_monitor_template(self, template_id, overrides=None):
+        """Return an independent watch-extras dict built from a template.
+
+        The returned structure is fully detached from the stored template. Unknown
+        template IDs return ``None`` so callers can report a 404/flash error.
+        """
+        template = self.get_monitor_template(template_id)
+        if template is None:
+            return None
+        return merge_template_config(template.get("config", {}), overrides or {})
+
+    def add_watch_from_monitor_template(self, url, template_id, extras=None, tag="",
+                                        tag_uuids=None, save_immediately=True):
+        """Create a watch from a template, with explicit ``extras`` winning."""
+        merged_extras = self.apply_monitor_template(template_id, extras or {})
+        if merged_extras is None:
+            logger.error(f"Cannot create watch from missing monitor template {template_id}")
+            return None
+        return self.add_watch(
+            url=url,
+            tag=tag,
+            extras=merged_extras,
+            tag_uuids=tag_uuids,
+            save_immediately=save_immediately,
+        )
+
+    # Domain-neutral aliases for direct store callers/tests.
+    list_templates = list_monitor_templates
+    get_template = get_monitor_template
+    add_template = add_monitor_template
+    update_template = update_monitor_template
+    delete_template = delete_monitor_template
+    apply_template = apply_monitor_template
+    add_watch_from_template = add_watch_from_monitor_template
 
     def get_all_tags_for_watch(self, uuid):
         """This should be in Watch model but Watch doesn't have access to datastore, not sure how to solve that yet"""

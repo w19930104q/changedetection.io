@@ -1,0 +1,99 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="box" id="monitor-template-form-page">
+    <h3>{{ _('Edit monitor template') if template else _('New monitor template') }}</h3>
+    <p class="pure-form-message">{{ _('The template is copied when a monitor is created. Later edits to this template do not affect existing monitors.') }}</p>
+
+    <form class="pure-form pure-form-stacked" method="POST"
+          action="{{ url_for('monitor_templates.edit_template', template_id=template.uuid) if template else url_for('monitor_templates.new_template') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+        <fieldset>
+            <legend>{{ _('Template') }}</legend>
+            <div class="pure-control-group">
+                <label for="name">{{ _('Name') }}</label>
+                <input type="text" id="name" name="name" required maxlength="200" class="pure-input-1" value="{{ values.name|e }}">
+            </div>
+            <div class="pure-control-group">
+                <label for="description">{{ _('Description') }}</label>
+                <textarea id="description" name="description" rows="2" class="pure-input-1">{{ values.description|e }}</textarea>
+            </div>
+        </fieldset>
+
+        <fieldset>
+            <legend>{{ _('Notification settings') }}</legend>
+            <div class="pure-control-group">
+                <label for="notification_urls">{{ _('Notification URL list (one Apprise URL per line)') }}</label>
+                <textarea id="notification_urls" name="notification_urls" rows="4" class="pure-input-1" placeholder="mailto:ops@example.com">{{ values.notification_urls|e }}</textarea>
+            </div>
+            <div class="pure-control-group">
+                <label for="notification_title">{{ _('Notification title') }}</label>
+                <input type="text" id="notification_title" name="notification_title" class="pure-input-1" value="{{ values.notification_title|e }}">
+            </div>
+            <div class="pure-control-group">
+                <label for="notification_body">{{ _('Notification body') }}</label>
+                <textarea id="notification_body" name="notification_body" rows="4" class="pure-input-1">{{ values.notification_body|e }}</textarea>
+            </div>
+            <div class="pure-control-group">
+                <label for="notification_format">{{ _('Notification format') }}</label>
+                <select id="notification_format" name="notification_format">
+                    {% for value, label in notification_formats.items() %}
+                    <option value="{{ value|e }}" {% if values.notification_format == value %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <label class="pure-checkbox"><input type="checkbox" name="notification_muted" {% if values.notification_muted %}checked{% endif %}> {{ _('Mute notifications for monitors created from this template') }}</label>
+            <label class="pure-checkbox"><input type="checkbox" name="notification_screenshot" {% if values.notification_screenshot %}checked{% endif %}> {{ _('Attach screenshot when supported') }}</label>
+            <label class="pure-checkbox"><input type="checkbox" name="filter_failure_notification_send" {% if values.filter_failure_notification_send %}checked{% endif %}> {{ _('Notify when a filter can no longer be found') }}</label>
+        </fieldset>
+
+        <fieldset>
+            <legend>{{ _('Filters and triggers') }}</legend>
+            {% set filter_fields = [
+                ('include_filters', _('CSS / JSONPath / XPath filters (one per line)')),
+                ('subtractive_selectors', _('Elements to remove (one selector per line)')),
+                ('ignore_text', _('Ignore lines containing (one pattern per line)')),
+                ('trigger_text', _('Keyword triggers (one pattern per line)')),
+                ('text_should_not_be_present', _('Block while text is present (one pattern per line)')),
+                ('extract_text', _('Extract text regexes (one per line)')),
+                ('extract_lines_containing', _('Extract lines containing (one phrase per line)'))
+            ] %}
+            {% for field_name, label in filter_fields %}
+            <div class="pure-control-group">
+                <label for="{{ field_name }}">{{ label }}</label>
+                <textarea id="{{ field_name }}" name="{{ field_name }}" rows="3" class="pure-input-1">{{ values[field_name]|e }}</textarea>
+            </div>
+            {% endfor %}
+
+            <label class="pure-checkbox"><input type="checkbox" name="trim_text_whitespace" {% if values.trim_text_whitespace %}checked{% endif %}> {{ _('Trim whitespace') }}</label>
+            <label class="pure-checkbox"><input type="checkbox" name="sort_text_alphabetically" {% if values.sort_text_alphabetically %}checked{% endif %}> {{ _('Sort lines alphabetically') }}</label>
+            <label class="pure-checkbox"><input type="checkbox" name="remove_duplicate_lines" {% if values.remove_duplicate_lines %}checked{% endif %}> {{ _('Remove duplicate lines') }}</label>
+            <label class="pure-checkbox"><input type="checkbox" name="check_unique_lines" {% if values.check_unique_lines %}checked{% endif %}> {{ _('Compare against all history for unique lines') }}</label>
+            <label class="pure-checkbox"><input type="checkbox" name="filter_text_added" {% if values.filter_text_added %}checked{% endif %}> {{ _('Detect added lines') }}</label>
+            <label class="pure-checkbox"><input type="checkbox" name="filter_text_removed" {% if values.filter_text_removed %}checked{% endif %}> {{ _('Detect removed lines') }}</label>
+            <label class="pure-checkbox"><input type="checkbox" name="filter_text_replaced" {% if values.filter_text_replaced %}checked{% endif %}> {{ _('Detect replaced lines') }}</label>
+            <div class="pure-control-group">
+                <label for="strip_ignored_lines">{{ _('Strip ignored lines') }}</label>
+                <select id="strip_ignored_lines" name="strip_ignored_lines">
+                    <option value="" {% if values.strip_ignored_lines == '' %}selected{% endif %}>{{ _('Use system default') }}</option>
+                    <option value="true" {% if values.strip_ignored_lines == 'true' %}selected{% endif %}>{{ _('Yes') }}</option>
+                    <option value="false" {% if values.strip_ignored_lines == 'false' %}selected{% endif %}>{{ _('No') }}</option>
+                </select>
+            </div>
+        </fieldset>
+
+        <fieldset>
+            <legend>{{ _('Request headers') }}</legend>
+            <div class="pure-control-group">
+                <label for="headers">{{ _('Headers (one Key: Value per line)') }}</label>
+                <textarea id="headers" name="headers" rows="5" class="pure-input-1" placeholder="X-API-Key: secret&#10;Accept: application/json">{{ values.headers|e }}</textarea>
+            </div>
+        </fieldset>
+
+        <div class="form-actions">
+            <button type="submit" class="pure-button pure-button-primary">{{ _('Save template') }}</button>
+            <a class="pure-button button-secondary" href="{{ url_for('monitor_templates.index') }}">{{ _('Cancel') }}</a>
+        </div>
+    </form>
+</div>
+{% endblock %}

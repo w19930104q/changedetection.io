@@ -1,0 +1,87 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="box" id="monitor-templates-page">
+    <h3>{{ _('Monitor templates') }}</h3>
+    <p class="pure-form-message">
+        {{ _('A template stores a snapshot of notification settings, filters and request headers. When a new monitor uses it, those values are copied into the monitor. Editing a template later does not change monitors already created from it.') }}
+    </p>
+
+    <p>
+        <a class="pure-button pure-button-primary" href="{{ url_for('monitor_templates.new_template') }}">{{ _('New template') }}</a>
+    </p>
+
+    {% if templates %}
+    <div class="table-responsive">
+        <table class="pure-table pure-table-horizontal">
+            <thead>
+                <tr>
+                    <th>{{ _('Template') }}</th>
+                    <th>{{ _('Notifications') }}</th>
+                    <th>{{ _('Filters') }}</th>
+                    <th>{{ _('Headers') }}</th>
+                    <th>{{ _('Use') }}</th>
+                    <th>{{ _('Actions') }}</th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for template in templates %}
+                {% set config = template.get('config', {}) %}
+                <tr>
+                    <td>
+                        <strong><a href="{{ url_for('monitor_templates.edit_template', template_id=template.uuid) }}">{{ template.name }}</a></strong>
+                        {% if template.description %}<div class="pure-form-message">{{ template.description }}</div>{% endif %}
+                    </td>
+                    <td>
+                        {{ config.get('notification_urls', [])|length }} {{ _('destination(s)') }}
+                        {% if config.get('notification_format') %}<div class="pure-form-message">{{ config.notification_format }}</div>{% endif %}
+                        <details><summary>{{ _('Details') }}</summary>
+                            <ul>
+                                {% for url in config.get('notification_urls', []) %}<li>{{ url }}</li>{% endfor %}
+                                {% if config.get('notification_title') %}<li>{{ _('Title:') }} {{ config.notification_title }}</li>{% endif %}
+                                {% if config.get('notification_body') %}<li>{{ _('Body:') }} {{ config.notification_body }}</li>{% endif %}
+                            </ul>
+                        </details>
+                    </td>
+                    <td>
+                        {{ config.get('include_filters', [])|length + config.get('subtractive_selectors', [])|length + config.get('ignore_text', [])|length + config.get('trigger_text', [])|length + config.get('extract_text', [])|length }} {{ _('rule(s)') }}
+                        <details><summary>{{ _('Details') }}</summary>
+                            <ul>
+                                {% for field in ['include_filters', 'subtractive_selectors', 'ignore_text', 'trigger_text', 'text_should_not_be_present', 'extract_text', 'extract_lines_containing'] %}
+                                    {% for item in config.get(field, []) %}<li><code>{{ item }}</code></li>{% endfor %}
+                                {% endfor %}
+                            </ul>
+                        </details>
+                    </td>
+                    <td>
+                        {{ config.get('headers', {})|length }} {{ _('header(s)') }}
+                        <details><summary>{{ _('Details') }}</summary>
+                            <ul>
+                                {% for key, value in config.get('headers', {}).items() %}<li><code>{{ key }}: {{ value }}</code></li>{% endfor %}
+                            </ul>
+                        </details>
+                    </td>
+                    <td>
+                        <form method="POST" action="{{ url_for('monitor_templates.create_watch_from_template', template_id=template.uuid) }}" class="pure-form">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <input type="url" name="url" required class="pure-input-1" placeholder="https://example.com/page" aria-label="{{ _('URL for new monitor') }}">
+                            <input type="text" name="tags" class="pure-input-1" placeholder="{{ _('Group / tag (optional)') }}" aria-label="{{ _('Group / tag') }}">
+                            <button type="submit" class="pure-button pure-button-primary button-small">{{ _('Create monitor') }}</button>
+                        </form>
+                    </td>
+                    <td>
+                        <a class="pure-button button-secondary button-small" href="{{ url_for('monitor_templates.edit_template', template_id=template.uuid) }}">{{ _('Edit') }}</a>
+                        <form method="POST" action="{{ url_for('monitor_templates.delete_template', template_id=template.uuid) }}" style="display:inline" onsubmit="return confirm('{{ _('Delete this template? Monitors created from it keep their settings.') }}');">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <button type="submit" class="pure-button button-error button-small">{{ _('Delete') }}</button>
+                        </form>
+                    </td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p>{{ _('No monitor templates yet. Create one from a configured monitor using “Save as monitor template”, or use the button above.') }}</p>
+    {% endif %}
+</div>
+{% endblock %}

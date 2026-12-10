@@ -183,6 +183,7 @@ def construct_blueprint(datastore: ChangeDetectionStore, update_q, queuedWatchMe
             form=form,
             # The chips field of the "Group" action's modal
             group_action_form=forms.WatchListGroupForm(),
+            monitor_templates=datastore.list_monitor_templates(),
             generate_tag_colors=processors.generate_processor_badge_colors,
             wcag_text_color=processors.wcag_text_color,
             guid=datastore.data['app_guid'],

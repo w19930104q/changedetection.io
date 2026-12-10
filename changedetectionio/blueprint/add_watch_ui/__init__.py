@@ -48,6 +48,7 @@ def construct_blueprint(datastore: ChangeDetectionStore):
             form=form,
             llm_configured=llm_configured,
             llm_intent_watch_placeholder=LLM_INTENT_WATCH_PLACEHOLDER,
+            monitor_templates=datastore.list_monitor_templates(),
         )
 
     @add_watch_ui_blueprint.route("/snapshot", methods=['POST'])

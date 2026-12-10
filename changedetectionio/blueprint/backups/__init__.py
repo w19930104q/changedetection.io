@@ -9,6 +9,7 @@ import os
 from changedetectionio.store import ChangeDetectionStore
 from changedetectionio.flask_app import login_optionally_required
 from loguru import logger
+from changedetectionio.monitor_templates import TEMPLATE_FILENAME
 
 BACKUP_FILENAME_FORMAT = "changedetection-backup-{}.zip"
 
@@ -39,6 +40,13 @@ def create_backup(datastore_path, watches: dict, tags: dict = None):
         if os.path.isfile(url_watches_json):
             zipObj.write(url_watches_json, arcname="url-watches.json")
             logger.debug("Added url-watches.json to backup")
+
+        # Monitor templates are standalone snapshots and travel with the rest of the
+        # datastore so a restore can recreate the reusable template library.
+        monitor_templates_json = os.path.join(datastore_path, TEMPLATE_FILENAME)
+        if os.path.isfile(monitor_templates_json):
+            zipObj.write(monitor_templates_json, arcname=TEMPLATE_FILENAME)
+            logger.debug("Added monitor templates to backup")
 
         # Add tag data directories (each tag has its own {uuid}/tag.json)
         for uuid, tag in (tags or {}).items():
