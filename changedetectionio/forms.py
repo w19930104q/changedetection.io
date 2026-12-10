@@ -1012,6 +1012,19 @@ class globalSettingsAppriseNotificationForm(commonNotificationSettingsForm):
     # Error alerts (filter not found, browser step failed), see notification_service.error_notification_senders()
     notification_errors_urls = StringListField(_l('Notification URL List'),
                                                validators=[validators.Optional(), ValidateAppRiseServers()])
+    notification_batch_window_seconds = IntegerField(
+        _l('Combine change notifications within this many seconds'),
+        render_kw={"style": "width: 6em;", "placeholder": "0"},
+        validators=[
+            validators.Optional(),
+            validators.NumberRange(
+                min=0,
+                message=_l(
+                    "Use 0 to send change notifications immediately, or a positive number of seconds."
+                ),
+            ),
+        ],
+    )
     save_button = SubmitField(_l('Save'), render_kw={"class": "pure-button pure-button-primary"})
 
 
@@ -1105,6 +1118,9 @@ class processor_text_json_diff_form(commonSettingsForm, commonNotificationSettin
     filter_failure_notification_send = BooleanField(_l('Send a notification when the filter can no longer be found on the page'), default=False)
     notification_muted = TernaryNoneBooleanField(_l('Notifications'), default=None, yes_text=_l("Muted"), no_text=_l("On"))
     notification_screenshot = BooleanField(_l('Attach screenshot to notification (where possible)'), default=False)
+    notification_send_immediate = BooleanField(
+        _l('Send this watch immediately (do not combine its notifications)'), default=False
+    )
 
     # TRANSLATORS: Label for the setting combining condition rules with AND/OR. Noun; not the verb 'to match'.
     conditions_match_logic = RadioField(lazy_pgettext('condition', 'Match'), choices=[('ALL', _l('Match all of the following')),('ANY', _l('Match any of the following'))], default='ALL')

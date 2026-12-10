@@ -623,6 +623,10 @@ components:
           type: boolean
           default: false
           description: Include screenshot in notifications (if supported by notification URL)
+        notification_send_immediate:
+          type: boolean
+          default: false
+          description: Send this monitor's change notifications immediately instead of holding them in the configured summary window
         filter_failure_notification_send:
           type: boolean
           default: true

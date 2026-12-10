@@ -118,6 +118,33 @@ def test_watch_notification_urls_validation(client, live_server, measure_memory_
     assert res.json['notification_urls'] == new_valid_urls, "URLs should remain unchanged after validation failure"
 
 
+def test_watch_immediate_notification_exception_is_available_in_api(
+        client, live_server, measure_memory_usage, datastore_path):
+    api_key = live_server.app.config['DATASTORE'].data['settings']['application'].get('api_access_token')
+    res = client.post(
+        url_for("createwatch"),
+        data=json.dumps({
+            "url": "https://example.com/urgent",
+            "notification_send_immediate": True,
+        }),
+        headers={'content-type': 'application/json', 'x-api-key': api_key}
+    )
+    assert res.status_code == 201
+    watch_uuid = res.json['uuid']
+
+    res = client.get(url_for("watch", uuid=watch_uuid), headers={'x-api-key': api_key})
+    assert res.json['notification_send_immediate'] is True
+
+    res = client.put(
+        url_for("watch", uuid=watch_uuid),
+        data=json.dumps({"notification_send_immediate": False}),
+        headers={'content-type': 'application/json', 'x-api-key': api_key}
+    )
+    assert res.status_code == 200
+    res = client.get(url_for("watch", uuid=watch_uuid), headers={'x-api-key': api_key})
+    assert res.json['notification_send_immediate'] is False
+
+
 def test_tag_notification_urls_validation(client, live_server, measure_memory_usage, datastore_path):
     """Test that Tag PUT endpoint validates notification_urls."""
     from changedetectionio.model import Tag

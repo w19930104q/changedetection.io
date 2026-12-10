@@ -32,6 +32,9 @@ class _Queue:
     def empty(self):
         return self.q.empty()
 
+    def qsize(self):
+        return self.q.qsize()
+
 
 def _n_object(watch_uuid, urls):
     return NotificationContextData({
@@ -47,7 +50,7 @@ def _n_object(watch_uuid, urls):
 
 
 @pytest.fixture
-def handler(client, live_server, datastore_path, monkeypatch, tmp_path):
+def handler(request, client, live_server, datastore_path, monkeypatch, tmp_path):
     datastore = live_server.app.config['DATASTORE']
     q = _Queue()
     h = notification_delivery.create_handler(datastore, q, name='file')
@@ -62,6 +65,7 @@ def handler(client, live_server, datastore_path, monkeypatch, tmp_path):
     # the application's own handler, the test is the only runner of this one.
     monkeypatch.setattr(notification_delivery, 'get_handler',
                         lambda: app_handler if threading.current_thread().name.startswith('NotificationRunner-') else h)
+    request.addfinalizer(h.batcher.close)
     return h
 
 
@@ -112,6 +116,116 @@ def test_one_file_per_notification_url_then_sent(client, live_server, measure_me
     item = handler.notification_q.get()
     os.remove(os.path.join(handler.base_path, 'queue', item['spool_file']))
     assert handler.load(item) is None
+
+
+def test_content_change_notifications_are_combined_for_the_configured_window(client, live_server, measure_memory_usage, datastore_path, handler):
+    datastore = live_server.app.config['DATASTORE']
+    datastore.data['settings']['application']['notification_batch_window_seconds'] = 60
+    first_uuid = datastore.add_watch(url='https://changed.example/one',
+                                     extras={'title': 'Page one', 'paused': True})
+    second_uuid = datastore.add_watch(url='https://changed.example/two',
+                                      extras={'title': 'Page two', 'paused': True})
+
+    first = _n_object(first_uuid, ['json://summary.example/'])
+    first['notification_batch_kind'] = 'content_change'
+    first['watch_url'] = 'https://changed.example/one'
+    second = _n_object(second_uuid, ['json://summary.example/'])
+    second['notification_batch_kind'] = 'content_change'
+    second['watch_url'] = 'https://changed.example/two'
+
+    assert handler.put(first) is True
+    assert handler.put(second) is True
+    assert handler.put(dict(first)) is True
+    assert handler.notification_q.empty()
+    assert len(os.listdir(os.path.join(handler.base_path, 'batches'))) == 1
+
+    # The window is deliberately configurable. Expiring it produces one digest, not one alert per page.
+    for group in handler.batcher._groups.values():
+        group['not_before'] = 0
+    handler.requeue_due()
+    item = handler.notification_q.get()
+    digest = handler.load(item)
+    assert digest['notification_batch'] is True
+    assert digest['notification_changed_page_count'] == 2
+    assert digest['notification_change_count'] == 3
+    assert [page['title'] for page in digest['notification_changed_pages']] == ['Page one', 'Page two']
+    assert digest['notification_title'] == '2 page(s) changed'
+    assert 'Page one (https://changed.example/one)' in digest['notification_body']
+    assert 'Page two (https://changed.example/two)' in digest['notification_body']
+
+    html = _n_object(first_uuid, ['json://html-summary.example/'])
+    html['notification_batch_kind'] = 'content_change'
+    html['notification_format'] = 'html'
+    handler.put(html)
+    for group in handler.batcher._groups.values():
+        group['not_before'] = 0
+    handler.requeue_due()
+    html_digest = handler.load(handler.notification_q.get())
+    assert '<ul>' in html_digest['notification_body']
+    assert '<a href="https://changed.example/one">Page one</a>' in html_digest['notification_body']
+
+    markdown = _n_object(second_uuid, ['json://markdown-summary.example/'])
+    markdown['notification_batch_kind'] = 'content_change'
+    markdown['notification_format'] = 'markdown'
+    handler.put(markdown)
+    for group in handler.batcher._groups.values():
+        group['not_before'] = 0
+    handler.requeue_due()
+    markdown_digest = handler.load(handler.notification_q.get())
+    assert (
+        '<a href="https://changed.example/two">Page two</a>'
+        in markdown_digest['notification_body']
+    )
+
+
+def test_immediate_exception_and_error_notifications_bypass_batching(client, live_server, measure_memory_usage, datastore_path, handler):
+    datastore = live_server.app.config['DATASTORE']
+    datastore.data['settings']['application']['notification_batch_window_seconds'] = 60
+    urgent_uuid = datastore.add_watch(url='https://changed.example/urgent',
+                                      extras={'title': 'Urgent page',
+                                              'notification_send_immediate': True,
+                                              'paused': True})
+
+    urgent = _n_object(urgent_uuid, ['json://urgent.example/'])
+    urgent['notification_batch_kind'] = 'content_change'
+    urgent['notification_send_immediate'] = True
+    handler.put(urgent)
+    assert not handler.notification_q.empty()
+    assert not os.listdir(os.path.join(handler.base_path, 'batches'))
+
+    # Error alerts have no content-change marker and are urgent by design.
+    error = _n_object(urgent_uuid, ['json://errors.example/'])
+    handler.put(error)
+    assert handler.notification_q.qsize() == 2
+
+
+def test_batches_survive_restart_and_then_use_the_normal_retry_queue(client, live_server, measure_memory_usage, datastore_path, handler):
+    datastore = live_server.app.config['DATASTORE']
+    datastore.data['settings']['application']['notification_batch_window_seconds'] = 60
+    watch_uuid = datastore.add_watch(url='https://changed.example/restart',
+                                     extras={'title': 'Restart page', 'paused': True})
+    n_object = _n_object(watch_uuid, ['json://summary.example/'])
+    n_object['notification_batch_kind'] = 'content_change'
+    handler.put(n_object)
+    assert handler.notification_q.empty()
+
+    restarted = notification_mechanism_create(handler)
+    assert restarted.notification_q.empty()
+    assert len(os.listdir(os.path.join(restarted.base_path, 'batches'))) == 1
+    for group in restarted.batcher._groups.values():
+        group['not_before'] = 0
+    restarted.batcher.flush_due()
+
+    item = restarted.notification_q.get()
+    digest = restarted.load(item)
+    assert digest['notification_changed_page_count'] == 1
+    assert digest['notification_change_count'] == 1
+    assert digest['notification_title'] == '1 page(s) changed'
+
+    # Once the digest enters the ordinary file queue, its existing retry policy applies.
+    restarted.failed(item, Exception('temporary delivery failure'))
+    waiting = restarted.list_queued()
+    assert len(waiting) == 1 and waiting[0]['attempts'] == 1
 
 
 def test_failed_is_tried_again_then_kept_as_failed(client, live_server, measure_memory_usage, datastore_path, handler, monkeypatch):

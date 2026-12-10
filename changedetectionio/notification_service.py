@@ -331,6 +331,13 @@ class NotificationContextData(dict):
             # Always the raw +/- diff regardless of LLM summary override (populated in handler.py from {{diff}})
             'raw_diff': FormattableDiff('', ''),
             'markup_text_links_to_html_links': False, # If automatic conversion of plaintext to HTML should happen
+            'notification_batch': False,
+            'notification_batch_kind': None,
+            'notification_change_count': 0,
+            'notification_changed_page_count': 0,
+            'notification_changed_pages': [],
+            'notification_changed_unique_page_count': 0,
+            'notification_send_immediate': False,
             # Safe-empty default so restock tokens ({{ restock.price }} etc.) are a valid,
             # non-crashing token for every watch. Restock watches override this via
             # processors/restock_diff extra_notification_token_values().
@@ -581,6 +588,10 @@ class NotificationService:
             for sender in senders:
                 n_object = NotificationContextData()
                 n_object.update(sender)
+                n_object['notification_batch_kind'] = 'content_change'
+                n_object['notification_send_immediate'] = bool(
+                    watch.get('notification_send_immediate')
+                )
 
                 # Attach LLM results so notification tokens render correctly
                 n_object['_llm_result'] = watch.get('_llm_result')
@@ -632,6 +643,7 @@ Thanks - Your omniscient changedetection.io installation.
                 'notification_body': body,
                 'notification_format': sender['notification_format'],
                 'notification_urls': sender['notification_urls'],
+                'notification_batch_kind': 'error',
             })
             n_object['markup_text_links_to_html_links'] = (n_object.get('notification_format') or '').startswith('html')
             n_object.update({

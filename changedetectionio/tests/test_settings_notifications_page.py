@@ -38,7 +38,8 @@ def test_notifications_page_renders_form_inputs(
     body = res.data.decode('utf-8', errors='replace')
 
     for field in ('notification_urls', 'notification_title', 'notification_body',
-                  'notification_format', 'base_url'):
+                  'notification_format', 'base_url',
+                  'notification_batch_window_seconds'):
         assert f'name="{field}"' in body, \
             f"Form input for {field!r} missing from /settings/notifications HTML"
 
@@ -98,6 +99,7 @@ def test_notifications_page_post_saves_values(
             'notification_body': 'New body',
             'notification_format': 'html',
             'base_url': 'https://new.example/',
+            'notification_batch_window_seconds': '45',
         },
         follow_redirects=True,
     )
@@ -111,6 +113,7 @@ def test_notifications_page_post_saves_values(
     assert app.get('notification_body') == 'New body'
     assert app.get('notification_format') == 'html'
     assert app.get('base_url') == 'https://new.example/'
+    assert app.get('notification_batch_window_seconds') == 45
 
 
 def test_main_settings_save_does_not_clobber_notification_config(

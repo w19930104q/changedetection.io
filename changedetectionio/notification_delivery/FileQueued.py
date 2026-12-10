@@ -1,6 +1,7 @@
 """The file queue (the default notification queue handler): the disk is the queue.
 
     <datastore>/notifications/
+        batches/ time-window digests waiting to become an ordinary notification
         queue/   waiting to be sent, or waiting for its next attempt
         fail/    gave up after the last attempt, kept (15 days) for a Retry or Delete
         sent/    sent, the newest 100 kept
@@ -58,6 +59,7 @@ from urllib.parse import quote
 from loguru import logger
 
 from changedetectionio.notification.masking import trim_sender_log
+from .batching import NotificationBatcher
 
 from . import (HANDLER_FILE, STATE_FAILED, STATE_QUEUED, STATE_SENT, STATES, NotificationHardFail, NotificationPage,
                NotificationQuery, NotificationQueueHandler)
@@ -249,6 +251,7 @@ class FileQueuedNotificationQueueHandler(NotificationQueueHandler):
         self._waiting = []
         self._failed_count = 0
         self._ready = False
+        self.batcher = NotificationBatcher(self)
 
     def _dir(self, which):
         return os.path.join(self.base_path, which)
@@ -278,6 +281,7 @@ class FileQueuedNotificationQueueHandler(NotificationQueueHandler):
                 heapq.heapify(self._waiting)
             self._recount_failed()
             self._ready = True
+            self.batcher.start()
         except OSError as e:
             # Still sends: put() falls back to the in-memory queue for as long as the directory can't be used
             logger.error(f"Notification file queue could not be prepared in {self.base_path}, notifications are sent without it: {e}")
@@ -291,6 +295,9 @@ class FileQueuedNotificationQueueHandler(NotificationQueueHandler):
         urls = [u for u in (n_object.get('notification_urls') or []) if u]
         if not urls or not self._ready:
             return self.notification_q.put(n_object)
+        if self.batcher.add(n_object):
+            logger.debug(f"Notification for {n_object.get('uuid', 'unknown')} held in a batch window")
+            return True
 
         try:
             usage = shutil.disk_usage(self.base_path)
@@ -548,6 +555,7 @@ class FileQueuedNotificationQueueHandler(NotificationQueueHandler):
 
     def requeue_due(self):
         now = time.time()
+        self.batcher.flush_due(now)
         due = []
         with self._lock:
             while self._waiting and self._waiting[0][0] <= now:

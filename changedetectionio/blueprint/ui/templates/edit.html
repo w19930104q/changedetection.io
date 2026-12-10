@@ -350,6 +350,12 @@ Math: {{ 1 + 1 }}") }}
                          {{ _('Sends a notification when the filter can no longer be seen on the page, good for knowing when the page changed and your filter will not work anymore.') }}
                         </span>
                     </div>
+                    <div class="pure-control-group">
+                        {{ render_checkbox_field(form.notification_send_immediate) }}
+                        <span class="pure-form-message-inline">
+                            {{ _('Bypasses the global notification combining window, so an urgent change is never delayed.') }}
+                        </span>
+                    </div>
                     <div class="field-group" id="notification-field-group">
                         {% if has_default_notification_urls %}
                         <div class="inline-warning">

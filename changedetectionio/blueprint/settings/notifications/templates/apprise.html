@@ -31,6 +31,16 @@
                 <fieldset>
                     {{ notification_part_render_common_settings_form(form, emailprefix, settings_application, extra_notification_token_placeholder_info) }}
                 </fieldset>
+                <details class="form-wrapper" open>
+                    <summary>{{ _('Combine burst notifications') }}</summary>
+                    <div class="pure-control-group grey-form-border">
+                        {{ render_field(form.notification_batch_window_seconds) }}
+                        <span class="pure-form-message-inline">
+                            {{ _('Use 0 to send every change immediately. A positive number holds ordinary change alerts for that many seconds, then sends one summary with the number and list of changed pages.') }}<br>
+                            {{ _('Filter and browser-step errors are always immediate. A watch can also be marked as an immediate-notification exception on its edit page.') }}
+                        </span>
+                    </div>
+                </details>
                 {#- Error alerts, folded away like "Customise notifications". The same "Add a notification service"
                     as above, adding to this list instead. #}
                 <details class="form-wrapper" id="notification-errors-urls"{% if form.notification_errors_urls.data or form.notification_errors_urls.errors %} open{% endif %}>

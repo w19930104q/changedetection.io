@@ -182,7 +182,7 @@ class watch_base(dict):
         #     6-10     272 bytes
         #     11-21    464 bytes
         #     22-42    832 bytes
-        #     43-85    1,584 bytes   <- we are here: exactly 70 keys on a Watch (15 spare), 72 on a Tag (13 spare)
+        #     43-85    1,584 bytes   <- we are here: exactly 71 keys on a Watch (14 spare), 73 on a Tag (12 spare)
         #                               Recount with len(watch_base()) and update this line when adding a key.
         #     86-170   3,328 bytes
         #     171+     6,576 bytes
@@ -241,6 +241,7 @@ class watch_base(dict):
             'notification_format': USE_SYSTEM_DEFAULT_NOTIFICATION_FORMAT_FOR_WATCH,
             'notification_muted': False,
             'notification_screenshot': False,  # Include the latest screenshot if available and supported by the apprise URL
+            'notification_send_immediate': False,  # Exception to the global notification combining window
             'notification_title': None,
             'notification_urls': [],  # List of URLs to add to the notification Queue (Usually AppRise)
             'page_title': None, # <title> from the page

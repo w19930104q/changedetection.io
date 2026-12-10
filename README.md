@@ -235,6 +235,8 @@ Just some examples
 
 Now you can also customise your notification content and use <a target="_new" href="https://jinja.palletsprojects.com/en/3.0.x/templates/">Jinja2 templating</a> for their title and body!
 
+Bursts of page changes can be combined into one summary notification within a configurable time window, while urgent monitors and error alerts can be configured as immediate exceptions.
+
 ## JSON API Monitoring
 
 Detect changes and monitor data in JSON API's by using either JSONPath or jq to filter, parse, and restructure JSON as needed.
