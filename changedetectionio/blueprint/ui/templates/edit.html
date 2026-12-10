@@ -170,9 +170,16 @@
               </div>
                     <div class="pure-control-group">
                         {{ render_field(form.history_snapshot_max_length, class="history_snapshot_max_length") }}
-                        <span class="pure-form-message-inline">{{ _('Limit collection of history snapshots for each watch to this number of history items.') }}
+                        <span class="pure-form-message-inline">{{ _('Keep only the newest N snapshots for this monitor.') }}
                         <br>
-                        {{ _('Set to empty to use system settings default') }}
+                        {{ _('Leave empty to use the system default.') }}
+                        </span>
+                    </div>
+                    <div class="pure-control-group">
+                        {{ render_field(form.history_snapshot_retention_days, class="history_snapshot_retention_days") }}
+                        <span class="pure-form-message-inline">{{ _('Alternatively, keep snapshots from the last N days and automatically remove older ones.') }}
+                        <br>
+                        {{ _('Leave empty to use the system default. If both N and days are set, the N snapshot limit is used. The newest snapshot is always retained.') }}
                         </span>
                     </div>
 

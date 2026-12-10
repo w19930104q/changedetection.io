@@ -172,7 +172,7 @@ def print_help():
     print('  -p PORT           Listen port (default: 5000)')
     print('  -d PATH           Datastore path')
     print('  -l LEVEL          Log level (TRACE, DEBUG, INFO, SUCCESS, WARNING, ERROR, CRITICAL)')
-    print('  -c                Cleanup unused snapshots')
+    print('  -c                Run snapshot retention cleanup once and exit')
     print('  -C                Create datastore directory if it doesn\'t exist')
     print('  -P true/false     Set all watches paused (true) or active (false)')
     print('')
@@ -230,6 +230,7 @@ def main():
     recheck_watches = None  # None, 'all', or list of UUIDs
     recheck_repeat_count = 1  # Number of times to repeat recheck cycle
     batch_mode = False  # Run once then exit when queue is empty
+    cleanup_snapshots = False  # Run retention scan once and exit
 
     # On Windows, create and use a default path.
     if os.name == 'nt':
@@ -297,7 +298,7 @@ def main():
         i += 1
 
     try:
-        opts, args = getopt.getopt(cleaned_argv[1:], "6Csd:h:p:l:P:", "port")
+        opts, args = getopt.getopt(cleaned_argv[1:], "6Ccsd:h:p:l:P:", "port")
     except getopt.GetoptError as e:
         print_help()
         print(f'Error: {e}')
@@ -328,6 +329,9 @@ def main():
         # Create the datadir if it doesnt exist
         if opt == '-C':
             create_datastore_dir = True
+
+        if opt == '-c':
+            cleanup_snapshots = True
 
         if opt == '-l':
             logger_level = int(arg) if arg.isdigit() else arg.upper()
@@ -422,6 +426,18 @@ def main():
     if all_paused is not None:
         datastore.data['settings']['application']['all_paused'] = all_paused
         logger.info(f"Setting all watches paused: {all_paused}")
+
+    if cleanup_snapshots:
+        logger.info("Running one-shot snapshot retention cleanup (uses per-watch/global retention settings)...")
+        cleanup_result = datastore.run_snapshot_retention_cleanup()
+        logger.success(
+            "Snapshot retention cleanup finished: "
+            f"{cleanup_result.get('watches_scanned', 0)} watches scanned, "
+            f"{cleanup_result.get('entries_deleted', 0)} snapshots removed, "
+            f"{cleanup_result.get('bytes_freed', 0)} bytes freed, "
+            f"{cleanup_result.get('errors', 0)} errors"
+        )
+        sys.exit(0 if cleanup_result.get('errors', 0) == 0 else 1)
 
     # Register built-in restock plugins (deferred here to avoid circular imports at module load time)
     from changedetectionio.pluggy_interface import inject_datastore_into_plugins, register_builtin_restock_plugins

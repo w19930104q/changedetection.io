@@ -979,6 +979,18 @@ class commonSettingsForm(Form):
     processor = RadioField( label=_l("Processor - What do you want to achieve?"), choices=lambda: processors.available_processors(), default=processors.get_default_processor)
     scheduler_timezone_default = StringField(_l("Default timezone for watch check scheduler"), render_kw={"list": "timezones"}, validators=[validateTimeZoneName()])
     webdriver_delay = IntegerField(_l('Wait seconds before extracting text'), validators=[validators.Optional(), validators.NumberRange(min=1, message=_l("Should contain one or more seconds"))])
+    history_snapshot_retention_days = IntegerField(
+        _l('Keep snapshots from the last N days'),
+        render_kw={"style": "width: 5em;", "min": "1", "placeholder": "N"},
+        validators=[
+            validators.Optional(),
+            validators.NumberRange(
+                min=1,
+                max=36500,
+                message=_l('Retention days must be between 1 and 36500'),
+            ),
+        ],
+    )
 
 # Not true anymore but keep the validate_ hook for future use, we convert color tags
 #    def validate_notification_urls(self, field):

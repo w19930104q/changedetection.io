@@ -75,6 +75,7 @@ from changedetectionio.languages import (
     get_timeago_locale,
 )
 
+from .snapshot_retention import SnapshotRetentionCleaner
 from .thread_supervisor import start_supervised_thread
 from .time_handler import default_timezone_name, is_within_schedule
 
@@ -85,6 +86,7 @@ datastore = None
 # Local
 ticker_thread = None
 extra_stylesheets = []
+snapshot_retention_cleaner = None
 
 # Use bulletproof janus-based queues for sync/async reliability
 update_q = RecheckPriorityQueue()
@@ -1019,7 +1021,7 @@ def clean_startup_state(datastore):
 def changedetection_app(config=None, datastore_o=None):
     logger.trace("TRACE log is enabled")
 
-    global datastore, socketio_server
+    global datastore, socketio_server, snapshot_retention_cleaner
     datastore = datastore_o
 
     # Where the app's own register_skins looks for the skins of this install
@@ -1844,6 +1846,37 @@ def changedetection_app(config=None, datastore_o=None):
             {"status": "success", "message": "Memory cleanup completed", "result": result}
         )
 
+    @app.route('/snapshot-retention/status', methods=['GET'])
+    @login_optionally_required
+    def snapshot_retention_status():
+        from flask import jsonify
+
+        cleaner = app.config.get('SNAPSHOT_RETENTION_CLEANER')
+        return jsonify({
+            "status": "success",
+            "result": cleaner.status() if cleaner is not None else None,
+        })
+
+    @app.route('/snapshot-retention/run', methods=['POST'])
+    @login_optionally_required
+    def snapshot_retention_run():
+        from flask import jsonify
+
+        cleaner = app.config.get('SNAPSHOT_RETENTION_CLEANER')
+        if cleaner is None:
+            abort(503, description="Snapshot retention cleaner is not available")
+        if cleaner.is_running():
+            return jsonify({"status": "already_running", "result": cleaner.status()}), 200
+
+        # The scan can touch up to 10k watch directories.  Never run it inside
+        # the request worker; the daemon reports progress through /status.
+        threading.Thread(
+            target=cleaner.run_once,
+            name="SnapshotRetention-Manual",
+            daemon=True,
+        ).start()
+        return jsonify({"status": "started", "result": cleaner.status()}), 202
+
     # Worker health check endpoint
     @app.route('/worker-health', methods=['GET'])
     @login_optionally_required
@@ -1942,6 +1975,11 @@ def changedetection_app(config=None, datastore_o=None):
     logger.info(f"Starting {n_workers} workers during app initialization")
     worker_pool.start_workers(n_workers, update_q, notification_q, app, datastore)
 
+    # Dedicated retention scanner.  It is a separate daemon/supervised thread and
+    # only does filesystem/index work; it never runs inside a detection worker.
+    snapshot_retention_cleaner = SnapshotRetentionCleaner(datastore)
+    app.config['SNAPSHOT_RETENTION_CLEANER'] = snapshot_retention_cleaner
+
     # Deleting a watch that is being checked stops that check, the worker is replaced
     def stop_check_of_deleted_watch(sender=None, watch_uuid=None, **kwargs):
         if watch_uuid and worker_pool.is_watch_running(watch_uuid):
@@ -1953,6 +1991,25 @@ def changedetection_app(config=None, datastore_o=None):
     # Skip background threads in batch mode (just process queue and exit)
     batch_mode = app.config.get('batch_mode', False)
     if not batch_mode:
+        retention_cleanup_enabled = strtobool(
+            os.getenv('SNAPSHOT_RETENTION_CLEANUP_ENABLED', 'true')
+        )
+        if retention_cleanup_enabled and not IN_PYTEST:
+            start_supervised_thread(
+                target=lambda: snapshot_retention_cleaner.run_forever(app.config.exit),
+                name="SnapshotRetentionCleaner",
+                exit_event=app.config.exit,
+                # Same shutdown signal as the ticker; never respawn during exit.
+                is_shutting_down=lambda: bool(getattr(datastore, 'stop_thread', False)),
+            )
+            logger.info(
+                "Started snapshot retention scanner "
+                f"(interval={snapshot_retention_cleaner.interval_seconds}s, "
+                f"startup_delay={snapshot_retention_cleaner.startup_delay_seconds}s)"
+            )
+        elif IN_PYTEST:
+            logger.debug("Snapshot retention background scanner skipped under pytest")
+
         # @todo handle ctrl break
         # Supervised: if the ticker ever returns or raises it is logged CRITICAL and
         # restarted. A bare Thread cannot be restarted once its target returns, and a

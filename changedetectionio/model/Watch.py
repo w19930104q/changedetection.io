@@ -40,6 +40,7 @@ from loguru import logger
 
 from .. import jinja2_custom as safe_jinja
 from ..html_tools import TRANSLATE_WHITESPACE_TABLE
+from ..snapshot_retention import snapshot_reference_registry
 
 FAVICON_RESAVE_THRESHOLD_SECONDS=86400
 BROTLI_COMPRESS_SIZE_THRESHOLD = int(os.getenv('SNAPSHOT_BROTLI_COMPRESSION_THRESHOLD', 1024*20))
@@ -745,38 +746,44 @@ class model(EntityPersistenceMixin, watch_base):
             if not (resolved.startswith(safe_data_dir + os.sep) or resolved == safe_data_dir):
                 raise PermissionError(f"Snapshot path {filepath!r} is outside the watch data directory")
 
+        read_filepath = filepath
+
         # Check if binary file (image, PDF, etc.)
         # Binary files are NEVER saved with .br compression, only text files are
         binary_extensions = ('.png', '.jpg', '.jpeg', '.gif', '.webp', '.pdf', '.bin', '.jfif')
-        is_binary = any(filepath.endswith(ext) for ext in binary_extensions)
+        is_binary = any(read_filepath.endswith(ext) for ext in binary_extensions)
 
         # Only look for .br versions for text files
         if not is_binary:
             # See if a brotli version exists and switch to that (text files only)
-            if not filepath.endswith('.br') and os.path.isfile(f"{filepath}.br"):
-                filepath = f"{filepath}.br"
+            if not read_filepath.endswith('.br') and os.path.isfile(f"{read_filepath}.br"):
+                read_filepath = f"{read_filepath}.br"
 
             # OR in the backup case that the .br does not exist, but the plain one does
-            if filepath.endswith('.br') and not os.path.isfile(filepath):
-                if os.path.isfile(filepath.replace('.br', '')):
-                    filepath = filepath.replace('.br', '')
+            if read_filepath.endswith('.br') and not os.path.isfile(read_filepath):
+                plain_path = read_filepath.replace('.br', '')
+                if os.path.isfile(plain_path):
+                    read_filepath = plain_path
 
-        # Handle .br compressed text files
-        if filepath.endswith('.br'):
-            # Brotli doesnt have a fileheader to detect it, so we rely on filename
-            # https://www.rfc-editor.org/rfc/rfc7932
-            # Note: .br should ONLY exist for text files, never binary
-            with open(filepath, 'rb') as f:
-                return brotli.decompress(f.read()).decode('utf-8')
+        # Keep the snapshot protected from a concurrent retention deletion for the
+        # duration of this read. The registry coordinates its check-and-unlink.
+        with snapshot_reference_registry.reference(read_filepath):
+            # Handle .br compressed text files
+            if read_filepath.endswith('.br'):
+                # Brotli doesnt have a fileheader to detect it, so we rely on filename
+                # https://www.rfc-editor.org/rfc/rfc7932
+                # Note: .br should ONLY exist for text files, never binary
+                with open(read_filepath, 'rb') as f:
+                    return brotli.decompress(f.read()).decode('utf-8')
 
-        # Binary file - return raw bytes
-        if is_binary:
-            with open(filepath, 'rb') as f:
+            # Binary file - return raw bytes
+            if is_binary:
+                with open(read_filepath, 'rb') as f:
+                    return f.read()
+
+            # Text file - decode to string
+            with open(read_filepath, 'r', encoding='utf-8', errors='ignore') as f:
                 return f.read()
-
-        # Text file - decode to string
-        with open(filepath, 'r', encoding='utf-8', errors='ignore') as f:
-            return f.read()
 
     def _write_atomic(self, dest, data, mode='wb'):
         """Write data atomically to dest using a temp file"""
@@ -789,38 +796,28 @@ class model(EntityPersistenceMixin, watch_base):
         os.replace(tmp_path, dest)
 
     def history_trim(self, newest_n_items):
-        from pathlib import Path
-        import gc
-        # Sort by timestamp (key)
-        sorted_items = sorted(self.history.items(), key=lambda x: int(x[0]))
+        """Trim the current processor index to the newest N entries.
 
-        keep_part = dict(sorted_items[-newest_n_items:])
-        delete_part = dict(sorted_items[:-newest_n_items])
-        logger.info( f"[{self.get('uuid')}] Trimming history to most recent {newest_n_items} items, keeping {len(keep_part)} items deleting {len(delete_part)} items.")
+        Kept as the compatibility entry point used by older callers/tests.  The
+        shared retention planner adds newest-snapshot and in-use reference
+        protection and uses the same atomic index rewrite as the background scan.
+        """
+        from ..snapshot_retention import COUNT_MODE, RetentionPolicy, cleanup_watch
 
-        if delete_part:
-            for item in delete_part.items():
-                try:
-                    Path(item[1]).unlink(missing_ok=True)
-                except Exception as e:
-                    logger.critical(f"{str(e)}")
-                finally:
-                    logger.debug(f"[{self.get('uuid')}] Deleted {item[1]} history snapshot")
         try:
-            dest = os.path.join(self.data_dir, self.history_index_filename)
-            output = "\r\n".join(
-                f"{k},{Path(v).name}"
-                for k, v in keep_part.items()
-            )+"\r\n"
-            self._write_atomic(dest=dest, data=output, mode='w')
-        except Exception as e:
-            logger.critical(f"{str(e)}")
-        finally:
-            logger.debug(f"[{self.get('uuid')}] Updated history index {dest}")
+            keep_count = int(newest_n_items)
+        except (TypeError, ValueError):
+            logger.error(f"Invalid history trim count {newest_n_items!r} for {self.get('uuid')}")
+            return None
 
-        # reimport
-        bump = self.history
+        policy = RetentionPolicy(
+            mode=COUNT_MODE,
+            limit=max(1, keep_count),
+            source='history_trim',
+        )
+        result = cleanup_watch(self, policy=policy)
         gc_debounce.collect('watch.history_bump')
+        return result
 
     # Save some text file to the appropriate path and bump the history
     # result_obj from fetch_site_status.run()
@@ -875,29 +872,39 @@ class model(EntityPersistenceMixin, watch_base):
                 dest = os.path.join(self.data_dir, snapshot_fname)
                 self._write_atomic(dest, contents.encode('utf-8'))
 
-        # Append to history.txt atomically
-        index_fname = os.path.join(self.data_dir, self.history_index_filename)
-        index_line = f"{timestamp},{snapshot_fname}\n"
+        # Append to the history index under the same per-watch lock used by the
+        # background retention scanner.  The snapshot file itself is already
+        # durable; this critical section only covers the index and pruning.
+        from ..snapshot_retention import (
+            cleanup_watch,
+            get_watch_history_lock,
+            resolve_retention_policy,
+        )
+        history_lock = get_watch_history_lock(self)
+        with history_lock:
+            # Append to history.txt atomically
+            index_fname = os.path.join(self.data_dir, self.history_index_filename)
+            index_line = f"{timestamp},{snapshot_fname}\n"
 
-        with open(index_fname, 'a', encoding='utf-8') as f:
-            f.write(index_line)
-            f.flush()
-            os.fsync(f.fileno())
+            with open(index_fname, 'a', encoding='utf-8') as f:
+                f.write(index_line)
+                f.flush()
+                os.fsync(f.fileno())
 
-        # Update internal state
-        self.__newest_history_key = timestamp
-        self.__history_n += 1
+            # Update internal state
+            self.__newest_history_key = timestamp
+            self.__history_n += 1
 
-        # MANUAL CHAIN RESOLUTION: Watch → Global
-        # With Pydantic, this would become: maxlen = watch.resolved_history_snapshot_max_length
-        # @computed_field def resolved_history_snapshot_max_length(self) -> Optional[int]:
-        #     if self.history_snapshot_max_length: return self.history_snapshot_max_length
-        #     if tag := self._get_override_tag(): return tag.history_snapshot_max_length
-        #     return self._datastore.settings.history_snapshot_max_length
-        maxlen = self.get('history_snapshot_max_length') or self.get_global_setting('application', 'history_snapshot_max_length')
-
-        if maxlen and self.__history_n and self.__history_n > maxlen:
-            self.history_trim(newest_n_items=maxlen)
+            # Resolve Watch → Global count/day policy and prune immediately for
+            # the normal write path.  A full 10k-watch reconciliation runs in
+            # the background scanner so a lowered global limit does not make one
+            # detection worker scan the entire datastore.
+            try:
+                retention_policy = resolve_retention_policy(self)
+                if retention_policy.enabled:
+                    cleanup_watch(self, policy=retention_policy)
+            except Exception as e:
+                logger.error(f"{self.get('uuid')} - Post-save retention cleanup failed: {e}")
 
         # @todo bump static cache of the last timestamp so we dont need to examine the file to set a proper ''viewed'' status
         return snapshot_fname

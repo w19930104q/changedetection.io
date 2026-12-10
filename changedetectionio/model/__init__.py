@@ -182,8 +182,8 @@ class watch_base(dict):
         #     6-10     272 bytes
         #     11-21    464 bytes
         #     22-42    832 bytes
-        #     43-85    1,584 bytes   <- we are here: exactly 70 keys on a Watch (15 spare), 72 on a Tag (13 spare)
-        #                               Recount with len(watch_base()) and update this line when adding a key.
+        #     43-85    1,584 bytes   <- we are here: 71 keys on a Watch (14 spare), 72 on a Tag (13 spare)
+        #                               Recount with len(Watch.model(...)) and update this line when adding a key.
         #     86-170   3,328 bytes
         #     171+     6,576 bytes
         # The table grows in powers of two (8, 16, 32, 64, 128, 256 slots) and is filled to two thirds before
@@ -221,6 +221,7 @@ class watch_base(dict):
             'has_ldjson_price_data': None,
             'headers': {},  # Extra headers to send
             'history_snapshot_max_length': None,
+            'history_snapshot_retention_days': None,
             'ignore_status_codes': None,
             'ignore_text': [],  # List of text to ignore when calculating the comparison checksum
             'in_stock_only': True,  # Only trigger change on going to instock from out-of-stock

@@ -965,6 +965,20 @@ class ChangeDetectionStore(DatastoreUpdatesMixin, FileSavingDataStore):
             except Exception as e:
                 logger.error(f"Failed cleaning temporary watch {d}: {e}")
 
+    def run_snapshot_retention_cleanup(self, *, now=None, dry_run=False, max_watches=None):
+        """Run one per-watch count/day retention scan across all watches.
+
+        The long-running application starts SnapshotRetentionCleaner directly;
+        this thin store entry point is useful for CLI/cron and tests.
+        """
+        from ..snapshot_retention import SnapshotRetentionCleaner
+
+        return SnapshotRetentionCleaner(self).run_once(
+            now=now,
+            dry_run=dry_run,
+            max_watches=max_watches,
+        )
+
     def _watch_resource_exists(self, watch_uuid, resource_name):
         """
         Check if a watch-related resource exists.

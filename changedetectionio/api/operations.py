@@ -87,6 +87,12 @@ def _validate_common(datastore, data):
     if error:
         raise ApiError(error)
 
+    # Validate per-monitor snapshot retention values before OpenAPI schema checks.
+    from changedetectionio.snapshot_retention import validate_retention_data
+    retention_error = validate_retention_data(data)
+    if retention_error:
+        raise ApiError(retention_error)
+
     # An invalid timezone here makes the watch permanently unschedulable
     error = validate_time_schedule_limit(data)
     if error:
