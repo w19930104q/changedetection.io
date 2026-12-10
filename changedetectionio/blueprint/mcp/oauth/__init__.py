@@ -34,7 +34,11 @@ _register_lock = threading.Lock()
 
 
 def password_set(datastore):
-    return bool(datastore.data['settings']['application'].get('password') or os.getenv('SALTED_PASS', False))
+    from changedetectionio.permissions import multi_user_enabled
+
+    return bool(multi_user_enabled(datastore)
+                or datastore.data['settings']['application'].get('password')
+                or os.getenv('SALTED_PASS', False))
 
 
 def oauth_available(datastore):

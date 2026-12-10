@@ -110,7 +110,7 @@ def validate_notification_urls(notification_urls):
         raise ApiError(str(e))
 
 
-def create_watch(datastore, data):
+def create_watch(datastore, data, owner_id=None):
     """Create a watch from API-style JSON (`url` required, `tag` = comma separated tag names). Returns its uuid."""
     from changedetectionio import processors
     from changedetectionio.api import strip_internal_api_fields
@@ -153,7 +153,12 @@ def create_watch(datastore, data):
     # With processor config, add it paused until the config is saved: the scheduler picks up a new watch on its
     # next pass, and a first check before the config file exists would run with the processor's defaults
     paused_for_config = bool(processor_config_data) and not extras.get('paused')
-    new_uuid = datastore.add_watch(url=url, extras=dict(extras, paused=True) if paused_for_config else extras, tag=tags)
+    new_uuid = datastore.add_watch(
+        url=url,
+        extras=dict(extras, paused=True) if paused_for_config else extras,
+        tag=tags,
+        owner_id=owner_id,
+    )
     if not new_uuid:
         raise ApiError("Invalid or unsupported URL")
 
@@ -176,6 +181,9 @@ def update_watch(datastore, uuid, data):
     watch = datastore.data['watching'].get(uuid)
     if not watch:
         raise ApiError(f'No watch exists with the UUID of {uuid}', 404)
+    from changedetectionio.permissions import can_write_watch, current_user_id
+    if not can_write_watch(datastore, uuid, current_user_id()):
+        raise ApiError('Forbidden', 403)
     data = data or {}
 
     _validate_common(datastore, data)
@@ -371,8 +379,13 @@ def checking_now(datastore):
     from changedetectionio import worker_pool
 
     now = time.time()
+    from changedetectionio.permissions import visible_watch_uuids
+
+    allowed = visible_watch_uuids(datastore)
     running = []
     for uuid in worker_pool.get_running_uuids():
+        if uuid not in allowed:
+            continue
         watch = datastore.data['watching'].get(uuid)
         started = worker_pool.get_uuid_started_at(uuid)
         running.append({'uuid': uuid, 'title': watch.label if watch else None, 'url': watch.get('url') if watch else None,

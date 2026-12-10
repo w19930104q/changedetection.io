@@ -1,6 +1,12 @@
 from flask_restful import Resource, abort
 from flask import request
 from . import auth, validate_openapi_request
+from ..permissions import is_admin, multi_user_enabled
+
+
+def require_api_admin(datastore):
+    if multi_user_enabled(datastore) and not is_admin(datastore):
+        abort(403, message='Forbidden')
 
 class Notifications(Resource):
     def __init__(self, **kwargs):
@@ -11,6 +17,7 @@ class Notifications(Resource):
     @validate_openapi_request('getNotifications')
     def get(self):
         """Return Notification URL List."""
+        require_api_admin(self.datastore)
 
         notification_urls = self.datastore.data.get('settings', {}).get('application', {}).get('notification_urls', [])        
 
@@ -22,6 +29,7 @@ class Notifications(Resource):
     @validate_openapi_request('addNotifications')
     def post(self):
         """Create Notification URLs."""
+        require_api_admin(self.datastore)
 
         json_data = request.get_json()
         notification_urls = json_data.get("notification_urls", [])
@@ -49,6 +57,7 @@ class Notifications(Resource):
     @validate_openapi_request('replaceNotifications')
     def put(self):
         """Replace Notification URLs."""
+        require_api_admin(self.datastore)
         json_data = request.get_json()
         notification_urls = json_data.get("notification_urls", [])
 
@@ -71,6 +80,7 @@ class Notifications(Resource):
     @validate_openapi_request('deleteNotifications')
     def delete(self):
         """Delete Notification URLs."""
+        require_api_admin(self.datastore)
 
         json_data = request.get_json()
         urls_to_delete = json_data.get("notification_urls", [])

@@ -59,6 +59,8 @@ class Changes(Resource):
             watches = select_watches(self.datastore, tag=request.args.get('tag'), uuids=uuids)
         except LookupError as e:
             abort(404, message=str(e))
+        except PermissionError as e:
+            abort(403, message=str(e))
 
         # Bounded, it runs inside a request in the single app process (see group_changes)
         report = group_changes(watches, from_ts, to_ts, mode=mode, context=context, max_lines=max_lines,

@@ -183,8 +183,11 @@ def watch_matches_filters(datastore, watch, f):
 
 def matching_watch_uuids(datastore, args):
     """UUIDs of every watch matching the watch-list filters in `args` (no pagination)."""
+    from changedetectionio.permissions import current_user_id, iter_visible_watches
+
     f = list_filters_from_args(datastore, args)
-    return [uuid for uuid, watch in datastore.data['watching'].items() if watch_matches_filters(datastore, watch, f)]
+    return [uuid for uuid, watch in iter_visible_watches(datastore, current_user_id())
+            if watch_matches_filters(datastore, watch, f)]
 
 
 # The query-string keys that define a watch-list view.

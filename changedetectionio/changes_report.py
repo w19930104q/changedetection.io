@@ -50,12 +50,16 @@ def _unified(before, after, before_ts, after_ts, context):
     return lines
 
 
-def select_watches(datastore, tag=None, uuids=None):
+def select_watches(datastore, tag=None, uuids=None, actor_id=None):
     """The watches in a tag/group (by uuid or name), or the given uuids, or all of them.
 
     Raises LookupError with a readable message when the tag or a uuid doesn't exist.
     """
-    watching = datastore.data['watching']
+    from changedetectionio.permissions import can_read_watch, current_user_id, visible_watch_uuids
+
+    actor_id = actor_id or current_user_id()
+    allowed = visible_watch_uuids(datastore, actor_id)
+    watching = {uuid: watch for uuid, watch in datastore.data['watching'].items() if uuid in allowed}
     tag = (tag or '').strip()
     uuids = [u.strip() for u in (uuids or []) if u and u.strip()]
     if tag:
@@ -66,9 +70,12 @@ def select_watches(datastore, tag=None, uuids=None):
             raise LookupError(f"No tag/group with the UUID or name '{tag}'")
         return [w for w in watching.values() if tag_uuid in (w.get('tags') or [])]
     if uuids:
-        missing = [u for u in uuids if u not in watching]
+        missing = [u for u in uuids if u not in datastore.data['watching']]
         if missing:
             raise LookupError(f"No watch exists with the UUID of {', '.join(missing)}")
+        forbidden = [u for u in uuids if not can_read_watch(datastore, u, actor_id)]
+        if forbidden:
+            raise PermissionError(f"Forbidden watch UUID: {', '.join(forbidden)}")
         return [watching[u] for u in uuids]
     return list(watching.values())
 

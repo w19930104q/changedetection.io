@@ -4,6 +4,7 @@ from loguru import logger
 
 from changedetectionio.store import ChangeDetectionStore
 from changedetectionio.auth_decorator import login_optionally_required
+from changedetectionio.permissions import can_write_watch, current_user_id, is_admin, multi_user_enabled, visible_watch_uuids
 
 def construct_blueprint(datastore: ChangeDetectionStore):
     notification_blueprint = Blueprint('ui_notification', __name__, template_folder="../ui/templates")
@@ -27,17 +28,23 @@ def construct_blueprint(datastore: ChangeDetectionStore):
 
         is_global_settings_form = request.args.get('mode', '') == 'global-settings'
         is_group_settings_form = request.args.get('mode', '') == 'group-settings'
+        if multi_user_enabled(datastore) and (is_global_settings_form or is_group_settings_form) and not is_admin(datastore):
+            return make_response("Forbidden", 403)
 
         # Use an existing random one on the global/main settings form
         if not watch_uuid and (is_global_settings_form or is_group_settings_form) \
                 and datastore.data.get('watching'):
             logger.debug(f"Send test notification - Choosing random Watch {watch_uuid}")
-            watch_uuid = random.choice(list(datastore.data['watching'].keys()))
+            visible = list(visible_watch_uuids(datastore, current_user_id()))
+            if visible:
+                watch_uuid = random.choice(visible)
 
         if not watch_uuid:
             return make_response("Error: You must have atleast one watch configured for 'test notification' to work", 400)
 
         watch = datastore.data['watching'].get(watch_uuid)
+        if not watch or not can_write_watch(datastore, watch_uuid, current_user_id()):
+            return make_response("Forbidden", 403)
         notification_urls = request.form.get('notification_urls','').strip().splitlines()
 
         if not notification_urls:

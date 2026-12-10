@@ -8,10 +8,17 @@
         <input type="hidden" id="redirect" name="redirect" value="{{ redirect_url }}">
         <fieldset>
             <div class="pure-control-group">
+                {% if config['DATASTORE'].data.get('users') %}
+                <label for="email">{{ _('Username or email') }}</label>
+                <input type="text" id="email" required="" name="email" value="" size="24" autofocus autocomplete="username" />
+                <label for="password">{{ _('Password') }}</label>
+                <input type="password" id="password" required="" name="password" value="" size="24" autocomplete="current-password" />
+                {% else %}
                 <label for="password">{{ _('Password') }}</label>
                 <input type="password" id="password" required="" name="password" value=""
                        size="15" autofocus />
                 <input type="hidden" id="email" name="email" value="defaultuser@changedetection.io" >
+                {% endif %}
             </div>
             <div class="pure-control-group">
                 <button type="submit" class="pure-button pure-button-primary">{{ _('Login') }}</button>

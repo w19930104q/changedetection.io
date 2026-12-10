@@ -16,6 +16,7 @@ from changedetectionio.blueprint.watchlist import filters as wl_filters
 from changedetectionio.blueprint.watchlist.row_context import watch_row_context
 # The manifest points share_target at this page, so an Android share lands in index()
 from changedetectionio.blueprint.pwa.service import is_share, pwa_preset_url
+from changedetectionio.permissions import current_user_id, iter_visible_watches
 
 def construct_blueprint(datastore: ChangeDetectionStore, update_q, queuedWatchMetaData):
     watchlist_blueprint = Blueprint('watchlist', __name__, template_folder="templates")
@@ -72,7 +73,8 @@ def construct_blueprint(datastore: ChangeDetectionStore, update_q, queuedWatchMe
         processor_counts = {}
         browser_counts = {}
         list_filters = wl_filters.list_filters_from_args(datastore, request.args)
-        for uuid, watch in datastore.data['watching'].items():
+        visible_unread_count = 0
+        for uuid, watch in iter_visible_watches(datastore, current_user_id()):
             # The processor facet is counted over the tag/search base (ignoring the
             # selected processor) so every detected processor shows up and you can
             # switch between them.
@@ -102,6 +104,7 @@ def construct_blueprint(datastore: ChangeDetectionStore, update_q, queuedWatchMe
             # filter uses, so this count matches what clicking Unread shows.
             if not (watch.viewed or watch.last_changed == 0):
                 unread_count += 1
+                visible_unread_count += 1
             if wl_filters.watch_passes_status(watch, list_filters):
                 sorted_watches.append(watch)
 
@@ -179,7 +182,7 @@ def construct_blueprint(datastore: ChangeDetectionStore, update_q, queuedWatchMe
             # (has-any-unviewed reveals the "Mark all viewed" button - see _watch_table.scss)
             extra_classes=' '.join(filter(None, ['has-queue' if not update_q.empty() else '',
                                                  'llm-configured' if llm_configured else '',
-                                                 'has-any-unviewed' if datastore.unread_changes_count else ''])),
+                                                 'has-any-unviewed' if visible_unread_count else ''])),
             form=form,
             # The chips field of the "Group" action's modal
             group_action_form=forms.WatchListGroupForm(),
@@ -201,7 +204,7 @@ def construct_blueprint(datastore: ChangeDetectionStore, update_q, queuedWatchMe
             sort_attribute=request.args.get('sort') if request.args.get('sort') else request.cookies.get('sort'),
             sort_order=request.args.get('order') if request.args.get('order') else request.cookies.get('order'),
             tags=sorted_tags,
-            unread_changes_count=datastore.unread_changes_count,
+            unread_changes_count=visible_unread_count,
             watches=sorted_watches,
             llm_configured=llm_configured,
             llm_intent_watch_placeholder=LLM_INTENT_WATCH_PLACEHOLDER,

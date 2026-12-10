@@ -21,7 +21,13 @@ class Search(Resource):
             abort(400, message="Search query 'q' parameter is required")
 
         # Use the search function from the datastore
-        matching_uuids = self.datastore.search_watches_for_url(query=query, tag_limit=tag_limit, partial=partial)
+        from changedetectionio.permissions import visible_watch_uuids
+
+        allowed = visible_watch_uuids(self.datastore)
+        matching_uuids = [
+            uuid for uuid in self.datastore.search_watches_for_url(query=query, tag_limit=tag_limit, partial=partial)
+            if uuid in allowed
+        ]
 
         # Build the response with watch details
         results = {}

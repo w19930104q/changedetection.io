@@ -1,6 +1,7 @@
 from flask_socketio import emit
 from loguru import logger
 from blinker import signal
+from changedetectionio.permissions import can_write_watch, current_user_id
 
 
 def register_watch_operation_handlers(socketio, datastore):
@@ -24,6 +25,9 @@ def register_watch_operation_handlers(socketio, datastore):
             # Check if watch exists
             if not datastore.data['watching'].get(uuid):
                 emit('operation_result', {'success': False, 'error': 'Watch not found'})
+                return
+            if not can_write_watch(datastore, uuid, current_user_id()):
+                emit('operation_result', {'success': False, 'error': 'Forbidden'})
                 return
             
             watch = datastore.data['watching'][uuid]

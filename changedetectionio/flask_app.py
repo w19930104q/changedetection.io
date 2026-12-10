@@ -68,6 +68,7 @@ from changedetectionio.model.group_settings import (
     groups_with_recheck_time,
     recheck_time_group_choice,
 )
+from changedetectionio import permissions
 from changedetectionio.languages import (
     get_available_languages,
     get_flag_for_locale,
@@ -938,6 +939,7 @@ def password_fingerprint():
 # When nobody is logged in Flask-Login's current_user is set to an AnonymousUser object.
 class User(flask_login.UserMixin):
     id = None
+    role = permissions.USER_ROLE
 
     def set_password(self, password):
         return True
@@ -955,12 +957,21 @@ class User(flask_login.UserMixin):
         return False
 
     def get_id(self):
+        if permissions.multi_user_enabled(datastore):
+            return self.id
         # Stored in the session and "remember me" cookies. Carrying the password's fingerprint means
         # every cookie issued for an earlier password stops working when the password changes.
         return f"{self.id}{USER_ID_FINGERPRINT_SEPARATOR}{password_fingerprint()}"
 
     # Compare given password against JSON store or Env var
     def check_password(self, password):
+        if permissions.multi_user_enabled(datastore):
+            user = permissions.authenticate(datastore, self.id, password)
+            if user:
+                self.role = user.get("role", permissions.USER_ROLE)
+                return True
+            return False
+
         import base64
         import hashlib
 
@@ -1098,6 +1109,14 @@ def changedetection_app(config=None, datastore_o=None):
         return dict(llm_features_disabled=is_llm_features_disabled())
 
     @app.context_processor
+    def inject_permission_helpers():
+        return dict(
+            can_write_watch=lambda watch_uuid: permissions.can_write_watch(datastore, watch_uuid),
+            is_account_admin=lambda: permissions.is_admin(datastore),
+            multi_user_enabled=permissions.multi_user_enabled(datastore),
+        )
+
+    @app.context_processor
     def inject_sidebar_items():
         # Links plugins add to the left sidebar (register_sidebar_items hook), see sidebar-nav.html
         from changedetectionio.pluggy_interface import collect_sidebar_items
@@ -1129,9 +1148,10 @@ def changedetection_app(config=None, datastore_o=None):
     # Set up a request hook to check authentication for all routes
     @app.before_request
     def check_authentication():
-        has_password_enabled = datastore.data['settings']['application'].get(
+        g.api_user_id = None
+        has_password_enabled = bool(permissions.multi_user_enabled(datastore)) or bool(datastore.data['settings']['application'].get(
             'password'
-        ) or os.getenv("SALTED_PASS", False)
+        ) or os.getenv("SALTED_PASS", False))
 
         if has_password_enabled and not flask_login.current_user.is_authenticated:
             # Permitted
@@ -1166,9 +1186,9 @@ def changedetection_app(config=None, datastore_o=None):
             # Permitted
             elif request.endpoint and 'login' in request.endpoint:
                 return None
-            elif request.endpoint in SHARED_DIFF_READ_ONLY_ENDPOINTS and datastore.data['settings'][
-                'application'
-            ].get('shared_diff_access'):
+            elif (request.endpoint in SHARED_DIFF_READ_ONLY_ENDPOINTS
+                  and not permissions.multi_user_enabled(datastore)
+                  and datastore.data['settings']['application'].get('shared_diff_access')):
                 return None
             elif request.method in flask_login.config.EXEMPT_METHODS:
                 return None
@@ -1205,6 +1225,64 @@ def changedetection_app(config=None, datastore_o=None):
         if request.environ.get('SERVER_SOFTWARE', '').startswith('Werkzeug'):
             response.headers.pop("Date", None)
         return response
+
+    @app.before_request
+    def enforce_watch_permissions():
+        """Central watch boundary for browser routes.
+
+        API resources resolve their own account from X-API-Key and call the same permissions
+        module. The legacy single-account datastore has only the default owner, so existing
+        deployments keep their previous behavior.
+        """
+        if request.blueprint in {'api', 'mcp', 'mcp_oauth', 'rss', 'pwa'} or request.path.startswith('/api/'):
+            return None
+        if request.endpoint in {None, 'login', 'logout', 'set_language', 'static_content', 'skin_css',
+                                'skin_asset', 'static_flags', 'ui.delete_locale_language_session_var_if_exists'}:
+            return None
+        if not flask_login.current_user.is_authenticated:
+            return None
+
+        user_id = permissions.current_user_id()
+        if (permissions.multi_user_enabled(datastore)
+                and request.blueprint in {'settings', 'llm', 'notifications', 'backups', 'conditions', 'accounts'}
+                and not permissions.is_admin(datastore, user_id)):
+            abort(403)
+        candidate_ids = [
+            value for value in (
+                request.view_args.get('uuid') if request.view_args else None,
+                request.view_args.get('watch_uuid') if request.view_args else None,
+                request.args.get('uuid'),
+                request.form.get('uuid'),
+            ) if value
+        ]
+        candidate_ids.extend(request.form.getlist('uuids'))
+        if request.args.get('uuid') == 'first' or request.form.get('uuid') == 'first':
+            candidate_ids = ['first']
+
+        # Route-specific bulk endpoints intentionally operate on the filtered visible set; their
+        # own loops must use permissions.iter_visible_watches().
+        if request.endpoint in {
+            'watchlist.index', 'watchlist.uuids', 'ui.form_watch_checknow',
+            'ui.mark_all_viewed', 'ui.clear_all_history',
+        }:
+            return None
+
+        for raw_uuid in dict.fromkeys(candidate_ids):
+            if raw_uuid == 'first':
+                visible = permissions.visible_watch_uuids(datastore, user_id)
+                if not visible:
+                    abort(404)
+                continue
+            watch_uuid = str(raw_uuid)
+            if watch_uuid not in datastore.data.get('watching', {}):
+                continue
+            if not permissions.can_read_watch(datastore, watch_uuid, user_id):
+                abort(403)
+            if request.method in {'POST', 'PUT', 'PATCH', 'DELETE'} and not permissions.can_write_watch(
+                datastore, watch_uuid, user_id
+            ):
+                abort(403)
+        return None
 
     # Dynamic/authenticated pages (forms carrying a CSRF token, watch data, settings) must not
     # be stored by an intermediate CDN or reverse proxy. Flask already sends "Vary: Cookie" on
@@ -1294,6 +1372,16 @@ def changedetection_app(config=None, datastore_o=None):
     @login_manager.user_loader
     def user_loader(user_id):
         import hmac
+
+        if permissions.multi_user_enabled(datastore):
+            normalized = permissions.normalize_user_id(user_id)
+            account = permissions.get_user(datastore, normalized)
+            if not account or not account.get('active'):
+                return None
+            user = User()
+            user.id = normalized
+            user.role = account.get('role', permissions.USER_ROLE)
+            return user
 
         # Only a cookie issued for the password that is set right now is a login, see User.get_id()
         email, _, fingerprint = str(user_id).rpartition(USER_ID_FINGERPRINT_SEPARATOR)
@@ -1411,9 +1499,6 @@ def changedetection_app(config=None, datastore_o=None):
             output = render_template("login.html", extra_title=f" - {gettext('Login')}", redirect_url=validated_redirect)
             return output
 
-        user = User()
-        user.id = "defaultuser@changedetection.io"
-
         password = request.form.get('password')
 
         # After a few wrong passwords the same address waits before the next try (login_throttle.py). Refused
@@ -1425,7 +1510,21 @@ def changedetection_app(config=None, datastore_o=None):
             flash(gettext('Sorry, come back in at least %(seconds)s seconds', seconds=wait), 'error')
             return redirect(url_for('login', redirect=redirect_url if redirect_url else None))
 
-        if user.check_password(password):
+        user = User()
+        if permissions.multi_user_enabled(datastore):
+            submitted_user_id = permissions.normalize_user_id(request.form.get('email'))
+            account = permissions.authenticate(datastore, submitted_user_id, password)
+            if not account:
+                if password:
+                    login_throttle.record_failure(throttle_key)
+                flash(gettext('Incorrect username or password'), 'error')
+                return redirect(url_for('login', redirect=redirect_url if redirect_url else None))
+            user.id = account['id']
+            user.role = account.get('role', permissions.USER_ROLE)
+        else:
+            user.id = "defaultuser@changedetection.io"
+
+        if permissions.multi_user_enabled(datastore) or user.check_password(password):
             login_throttle.forget(throttle_key)
             flask_login.login_user(user, remember=True)
             # Redirect to the validated URL after successful login
@@ -1555,15 +1654,19 @@ def changedetection_app(config=None, datastore_o=None):
 
         # The password can be kept in the settings or given in the environment, a watch's own files
         # (screenshot, favicon, selector data) need a login either way
-        password_is_set = datastore.data['settings']['application'].get('password') or os.getenv("SALTED_PASS", False)
+        password_is_set = bool(permissions.multi_user_enabled(datastore)
+                               or datastore.data['settings']['application'].get('password')
+                               or os.getenv("SALTED_PASS", False))
+
+        if password_is_set and flask_login.current_user.is_authenticated and group in {
+            'screenshot', 'favicon', 'visual_selector_data'
+        } and not permissions.can_read_watch(datastore, filename):
+            abort(403)
 
         if group == 'screenshot':
             # Could be sensitive, follow password requirements
-            if (
-                password_is_set
-                and not flask_login.current_user.is_authenticated
-            ):
-                if not datastore.data['settings']['application'].get('shared_diff_access'):
+            if password_is_set and not flask_login.current_user.is_authenticated:
+                if permissions.multi_user_enabled(datastore) or not datastore.data['settings']['application'].get('shared_diff_access'):
                     abort(403)
 
             screenshot_filename = (
@@ -1760,6 +1863,10 @@ def changedetection_app(config=None, datastore_o=None):
     import changedetectionio.blueprint.settings as settings
 
     app.register_blueprint(settings.construct_blueprint(datastore), url_prefix='/settings')
+
+    from changedetectionio.blueprint.accounts import construct_admin_blueprint, construct_share_blueprint
+    app.register_blueprint(construct_admin_blueprint(datastore))
+    app.register_blueprint(construct_share_blueprint(datastore))
 
     import changedetectionio.conditions.blueprint as conditions
 

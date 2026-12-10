@@ -21,6 +21,12 @@ class model(dict):
     base_config = {
             'note': "Hello! If you change this file manually, please be sure to restart your changedetection.io instance!",
             'watching': {},
+            'users': {},
+            'watch_owners': {},
+            'user_watch_index': {},
+            'shared_watch_index': {},
+            'watch_share_events': {},
+            'next_share_event_id': 1,
             'settings': {
                 'headers': {
                 },

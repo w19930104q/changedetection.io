@@ -44,7 +44,9 @@ def construct_tag_routes(rss_blueprint, datastore):
         fg.link(href='https://changedetection.io')
         notification_service = NotificationService(datastore=datastore, notification_q=False)
         # Find all watches with this tag
-        for uuid, watch in datastore.data['watching'].items():
+        from changedetectionio.permissions import iter_visible_watches, rss_actor
+        actor = rss_actor(datastore, request)
+        for uuid, watch in iter_visible_watches(datastore, actor):
             #@todo  This is wrong, it needs to sort by most recently changed and then limit it  datastore.data['watching'].items().sorted(?)
             # So get all watches in this tag then sort
 

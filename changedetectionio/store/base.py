@@ -5,7 +5,7 @@ This module defines the abstract interfaces that all datastore implementations m
 """
 
 from abc import ABC, abstractmethod
-from threading import Lock
+from threading import RLock
 from loguru import logger
 
 
@@ -20,7 +20,9 @@ class DataStore(ABC):
     - Providing data access
     """
 
-    lock = Lock()
+    # RLock: account deletion owns the datastore transaction and calls the normal watch
+    # deletion path, which also takes the lock instead of reaching around it.
+    lock = RLock()
     datastore_path = None
 
     @abstractmethod

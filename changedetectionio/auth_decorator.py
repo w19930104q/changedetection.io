@@ -27,10 +27,16 @@ def login_optionally_required(func):
 
         # Access datastore through the app config
         datastore = current_app.config['DATASTORE']
-        has_password_enabled = datastore.data['settings']['application'].get('password') or os.getenv("SALTED_PASS", False)
+        from changedetectionio.permissions import multi_user_enabled
+
+        has_password_enabled = (multi_user_enabled(datastore)
+                                or datastore.data['settings']['application'].get('password')
+                                or os.getenv("SALTED_PASS", False))
 
         # Permitted
-        if request.endpoint in SHARED_DIFF_READ_ONLY_ENDPOINTS and datastore.data['settings']['application'].get('shared_diff_access'):
+        if (request.endpoint in SHARED_DIFF_READ_ONLY_ENDPOINTS
+                and not multi_user_enabled(datastore)
+                and datastore.data['settings']['application'].get('shared_diff_access')):
             return func(*args, **kwargs)
         elif request.method in flask_login.config.EXEMPT_METHODS:
             return func(*args, **kwargs)

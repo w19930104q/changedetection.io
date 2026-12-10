@@ -25,9 +25,16 @@
     </li>
 {%- endif -%}
 
+    {% if not multi_user_enabled or is_account_admin() %}
     <li class="pure-menu-item " id="menu-settings{{ id_suffix|default('') }}">
         <a href="{{ url_for('settings.settings_page') }}" title="{{ _('Settings') }}"><i data-feather="settings" class="action-icon"></i><span class="menu-item-label">{{ _('Settings') }}</span></a>
     </li>
+    {% endif %}
+    {% if multi_user_enabled and is_account_admin() %}
+    <li class="pure-menu-item " id="menu-users{{ id_suffix|default('') }}">
+        <a href="{{ url_for('accounts.users') }}" title="{{ _('Users') }}"><i data-feather="user" class="action-icon"></i><span class="menu-item-label">{{ _('Users') }}</span></a>
+    </li>
+    {% endif %}
     <li class="pure-menu-item " id="menu-ui-language{{ id_suffix|default('') }}">
         <a class="language-selector"><span class="{{ get_flag_for_locale(get_locale()) }}" id="language-selector-flag{{ id_suffix|default('') }}"></span><span class="language-selector-label menu-item-label">{{ _('Select Language') }}</span></a>
     </li>

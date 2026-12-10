@@ -12,6 +12,7 @@ from changedetectionio.blueprint.ui.notification import construct_blueprint as c
 from changedetectionio.blueprint.ui.views import construct_blueprint as construct_views_blueprint
 from changedetectionio.blueprint.ui.queue import construct_blueprint as construct_queue_blueprint
 from changedetectionio.blueprint.ui import diff, preview
+from changedetectionio import permissions
 
 def _handle_operations(op, uuids, datastore, worker_pool, update_q, queuedWatchMetaData, watch_check_update, extra_data=None, emit_flash=True):
     """Apply a bulk operation to the given watch uuids.
@@ -25,6 +26,10 @@ def _handle_operations(op, uuids, datastore, worker_pool, update_q, queuedWatchM
     # Result feedback - 'success' unless a branch overrides it (e.g. invalid input)
     result_message = None
     result_type = 'success'
+
+    actor = permissions.current_user_id()
+    if any(not permissions.can_write_watch(datastore, uuid, actor) for uuid in uuids):
+        raise PermissionError("Forbidden")
 
     if op == 'delete':
         for uuid in uuids:
@@ -228,6 +233,12 @@ def construct_blueprint(datastore: ChangeDetectionStore, update_q, worker_pool, 
 
     # Import the login decorator
     from changedetectionio.auth_decorator import login_optionally_required
+    from changedetectionio.permissions import (
+        can_read_watch,
+        can_write_watch,
+        current_user_id,
+        iter_visible_watches,
+    )
 
     @ui_blueprint.route("/clear_history/<uuid_str:uuid>", methods=['POST'])
     @login_optionally_required
@@ -253,7 +264,10 @@ def construct_blueprint(datastore: ChangeDetectionStore, update_q, worker_pool, 
                     watch_uuids = list(datastore.data['watching'].keys())
                     logger.info(f"Background: Clearing history for {len(watch_uuids)} watches")
 
+                    actor = current_user_id()
                     for uuid in watch_uuids:
+                        if not can_write_watch(datastore, uuid, actor):
+                            continue
                         try:
                             datastore.clear_watch_history(uuid)
                         except Exception as e:
@@ -294,8 +308,11 @@ def construct_blueprint(datastore: ChangeDetectionStore, update_q, worker_pool, 
         # the actual cost, not the disk write, which measures ~0.05ms per watch).
         marked_count = 0
         try:
-            for watch_uuid, watch in datastore.data['watching'].items():
+            actor = current_user_id()
+            for watch_uuid, watch in iter_visible_watches(datastore, actor):
                 if not wl_filters.watch_matches_filters(datastore, watch, list_filters):
+                    continue
+                if not can_write_watch(datastore, watch_uuid, actor):
                     continue
 
                 set_watch_last_viewed(datastore, watch_uuid, now, source='mark_all_viewed', send_signal=False)
@@ -320,13 +337,24 @@ def construct_blueprint(datastore: ChangeDetectionStore, update_q, worker_pool, 
         uuid = request.args.get('uuid')
         # More for testing, possible to return the first/only
         if uuid == 'first':
-            uuid = list(datastore.data['watching'].keys()).pop()
+            from changedetectionio.permissions import visible_watch_uuids
+            uuid = next(iter(visible_watch_uuids(datastore, current_user_id())), None)
+            if not uuid:
+                abort(404)
 
         if uuid != 'all' and not uuid in datastore.data['watching'].keys():
             flash(gettext('The watch by UUID {} does not exist.').format(uuid), 'error')
             return redirect(url_for('watchlist.index'))
 
-        datastore.delete(uuid)
+        if uuid != 'all' and not can_write_watch(datastore, uuid, current_user_id()):
+            abort(403)
+
+        if uuid == 'all':
+            for owned_uuid in list(permissions.visible_watch_uuids(datastore, current_user_id())):
+                if can_write_watch(datastore, owned_uuid, current_user_id()):
+                    datastore.delete(owned_uuid)
+        else:
+            datastore.delete(uuid)
         flash(gettext('Deleted.'))
 
         return redirect(url_for('watchlist.index'))
@@ -337,7 +365,13 @@ def construct_blueprint(datastore: ChangeDetectionStore, update_q, worker_pool, 
         uuid = request.args.get('uuid')
 
         if uuid == 'first':
-            uuid = list(datastore.data['watching'].keys()).pop()
+            from changedetectionio import permissions as permission_service
+            uuid = next(iter(permission_service.visible_watch_uuids(datastore, current_user_id())), None)
+            if not uuid:
+                abort(404)
+
+        if not can_write_watch(datastore, uuid, current_user_id()):
+            abort(403)
 
         new_uuid = datastore.clone(uuid)
         if not new_uuid:
@@ -372,10 +406,14 @@ def construct_blueprint(datastore: ChangeDetectionStore, update_q, worker_pool, 
             watches_to_queue = []
             # Paused watches in the same set are left alone, and counted so the message can say so
             paused_count = 0
-            for k in sorted(datastore.data['watching'].items(), key=lambda item: item[1].get('last_checked', 0)):
+            actor = current_user_id()
+            visible = dict(iter_visible_watches(datastore, actor))
+            for k in sorted(visible.items(), key=lambda item: item[1].get('last_checked', 0)):
                 watch_uuid = k[0]
                 watch = k[1]
                 if watch_uuid and wl_filters.watch_matches_filters(datastore, watch, list_filters):
+                    if not can_write_watch(datastore, watch_uuid, actor):
+                        continue
                     if watch['paused']:
                         paused_count += 1
                     else:
@@ -452,6 +490,9 @@ def construct_blueprint(datastore: ChangeDetectionStore, update_q, worker_pool, 
         uuids = list(dict.fromkeys(u.strip() for u in request.form.getlist('uuids') if u.strip()))
         if not uuids:
             abort(400)
+        actor = current_user_id()
+        if any(not can_read_watch(datastore, uuid, actor) for uuid in uuids):
+            abort(403)
         return selected_watches_csv(datastore, uuids)
 
     @ui_blueprint.route("/form/checkbox-operations", methods=['POST'])
@@ -459,6 +500,9 @@ def construct_blueprint(datastore: ChangeDetectionStore, update_q, worker_pool, 
     def form_watch_list_checkbox_operations():
         op = request.form['op']
         uuids = [u.strip() for u in request.form.getlist('uuids') if u]
+        actor = current_user_id()
+        if any(not can_write_watch(datastore, uuid, actor) for uuid in uuids):
+            abort(403)
         extra_data = request.form.get('op_extradata', '').strip()
         _handle_operations(
             datastore=datastore,

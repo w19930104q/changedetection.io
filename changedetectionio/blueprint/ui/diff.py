@@ -1,4 +1,4 @@
-from flask import Blueprint, request, redirect, url_for, flash, render_template, make_response, send_from_directory
+from flask import Blueprint, abort, request, redirect, url_for, flash, render_template, make_response, send_from_directory
 from flask_babel import gettext
 
 import re
@@ -16,6 +16,7 @@ from changedetectionio.diff import (
 from changedetectionio.store import ChangeDetectionStore
 from changedetectionio.blueprint import plaintext_response
 from changedetectionio.auth_decorator import login_optionally_required
+from changedetectionio.permissions import can_read_watch, current_user_id, visible_watch_uuids
 
 
 def _clean_litellm_error(exc) -> str:
@@ -113,13 +114,17 @@ def construct_blueprint(datastore: ChangeDetectionStore):
         """
 
         if uuid == 'first':
-            uuid = list(datastore.data['watching'].keys()).pop()
+            uuid = next(iter(visible_watch_uuids(datastore, current_user_id())), None)
+            if not uuid:
+                abort(404)
 
         try:
             watch = datastore.data['watching'][uuid]
         except KeyError:
             flash(gettext("No history found for the specified link, bad link?"), "error")
             return redirect(url_for('watchlist.index'))
+        if not can_read_watch(datastore, uuid, current_user_id()):
+            abort(403)
 
         dates = list(watch.history.keys())
         if not dates or len(dates) < 2:

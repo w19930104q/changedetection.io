@@ -17,7 +17,9 @@ def overdue_watch_uuids(datastore, now=None):
     recheck_time_groups = groups_with_recheck_time(datastore)
 
     overdue = []
-    for uuid, watch in datastore.data.get('watching', {}).items():
+    from changedetectionio.permissions import iter_visible_watches, current_user_id
+
+    for uuid, watch in iter_visible_watches(datastore, current_user_id()):
         if watch.get('paused'):
             continue
         # see if now - last_checked is greater than the time that should have been
@@ -46,6 +48,7 @@ class SystemInfo(Resource):
     @validate_openapi_request('getSystemInfo')
     def get(self):
         """Return system info."""
+        from changedetectionio.permissions import visible_watch_uuids
         overdue_watches = overdue_watch_uuids(self.datastore)
         from changedetectionio import __version__ as main_version, worker_pool
         from changedetectionio.api.operations import checking_now
@@ -64,5 +67,5 @@ class SystemInfo(Resource):
             'tag_count': len(self.datastore.data['settings']['application'].get('tags', {})),
             'uptime': round(time.time() - self.datastore.start_time, 2),
             'version': main_version,
-            'watch_count': len(self.datastore.data.get('watching', {})),
+            'watch_count': len(visible_watch_uuids(self.datastore)),
         }, 200

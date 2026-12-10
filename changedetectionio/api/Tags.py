@@ -6,8 +6,14 @@ from loguru import logger
 import threading
 from flask import request
 from . import auth
+from ..permissions import is_admin, multi_user_enabled, visible_watch_uuids, current_user_id
 
 from . import validate_openapi_request, strip_internal_api_fields
+
+
+def require_api_admin(datastore):
+    if multi_user_enabled(datastore) and not is_admin(datastore):
+        abort(403, message='Forbidden')
 
 
 def validate_tag_colour(json_data):
@@ -42,6 +48,7 @@ class Tag(Resource):
             abort(404, message=f'No tag exists with the UUID of {uuid}')
 
         if request.args.get('recheck'):
+            require_api_admin(self.datastore)
             # Recheck all watches with this tag, including muted
             # First collect watches to queue
             watches_to_queue = []
@@ -74,10 +81,12 @@ class Tag(Resource):
                 return {'status': f'OK, queueing {len(watches_to_queue)} watches in background'}, 202
 
         if request.args.get('muted', '') == 'muted':
+            require_api_admin(self.datastore)
             tag['notification_muted'] = True
             tag.commit()
             return "OK", 200
         elif request.args.get('muted', '') == 'unmuted':
+            require_api_admin(self.datastore)
             tag['notification_muted'] = False
             tag.commit()
             return "OK", 200
@@ -107,6 +116,7 @@ class Tag(Resource):
     @validate_openapi_request('deleteTag')
     def delete(self, uuid):
         """Delete a tag/group and remove it from all watches."""
+        require_api_admin(self.datastore)
         from changedetectionio.api.operations import ApiError, delete_tag
         try:
             delete_tag(self.datastore, uuid)
@@ -118,6 +128,7 @@ class Tag(Resource):
     @validate_openapi_request('updateTag')
     def put(self, uuid):
         """Update tag information."""
+        require_api_admin(self.datastore)
         from changedetectionio.api.operations import ApiError, update_tag
         if not self.datastore.data['settings']['application']['tags'].get(uuid):
             abort(404, message='No tag exists with the UUID of {}'.format(uuid))
@@ -132,6 +143,7 @@ class Tag(Resource):
     @validate_openapi_request('createTag')
     def post(self):
         """Create a single tag/group."""
+        require_api_admin(self.datastore)
         from changedetectionio.api.operations import ApiError, create_tag
         try:
             new_uuid = create_tag(self.datastore, request.get_json())
@@ -148,8 +160,17 @@ class Tags(Resource):
     @validate_openapi_request('listTags')
     def get(self):
         """List tags/groups."""
+        allowed = visible_watch_uuids(self.datastore, current_user_id())
+        visible_tag_ids = {
+            tag_uuid
+            for watch in self.datastore.data['watching'].values()
+            if watch.get('uuid') in allowed
+            for tag_uuid in (watch.get('tags') or [])
+        }
         result = {}
         for uuid, tag in self.datastore.data['settings']['application']['tags'].items():
+            if uuid not in visible_tag_ids and not is_admin(self.datastore):
+                continue
             result[uuid] = {
                 'date_created': tag.get('date_created', 0),
                 'notification_muted': tag.get('notification_muted', False),

@@ -24,6 +24,13 @@ from loguru import logger
 from blinker import signal
 
 from ..model.Tags import TagsDict
+from .. import permissions
+from ..permissions import (
+    DEFAULT_USER_ID,
+    assign_watch_owner,
+    bootstrap_admin_from_environment,
+    ensure_account_store,
+)
 
 # Try to import orjson for faster JSON serialization
 try:
@@ -111,6 +118,19 @@ class ChangeDetectionStore(DatastoreUpdatesMixin, FileSavingDataStore):
         Args:
             settings_data: Dictionary loaded from changedetection.json
         """
+        # Account/permission data lives beside settings rather than inside per-watch files.
+        # Sets are the in-memory representation; JSON persistence converts them to sorted lists.
+        for key in ('users', 'watch_owners', 'watch_share_events'):
+            if key in settings_data:
+                self.__data[key] = settings_data[key]
+        if 'next_share_event_id' in settings_data:
+            self.__data['next_share_event_id'] = settings_data['next_share_event_id']
+        for key in ('user_watch_index', 'shared_watch_index'):
+            self.__data[key] = {
+                user_id: set(values)
+                for user_id, values in (settings_data.get(key) or {}).items()
+            }
+
         # Apply top-level fields
         if 'app_guid' in settings_data:
             self.__data['app_guid'] = settings_data['app_guid']
@@ -255,6 +275,32 @@ class ChangeDetectionStore(DatastoreUpdatesMixin, FileSavingDataStore):
         # installs (so e.g. removepassword.lock did nothing).
         self._after_load(version_tag)
 
+    def _ensure_watch_ownership(self):
+        """Backfill owner data and reconcile permission indexes with the watches on disk."""
+        ensure_account_store(self)
+        watches = self.__data.get('watching', {})
+
+        for watch_uuid in watches:
+            owner_id = self.__data['watch_owners'].get(watch_uuid) or DEFAULT_USER_ID
+            self.__data['watch_owners'][watch_uuid] = owner_id
+            self.__data['user_watch_index'].setdefault(owner_id, set()).add(watch_uuid)
+
+        existing = set(watches)
+        self.__data['watch_owners'] = {
+            uuid: owner for uuid, owner in self.__data['watch_owners'].items() if uuid in existing
+        }
+        self.__data['user_watch_index'] = {
+            user_id: {uuid for uuid in uuids if uuid in existing}
+            for user_id, uuids in self.__data['user_watch_index'].items()
+        }
+        self.__data['shared_watch_index'] = {
+            user_id: {uuid for uuid in uuids if uuid in existing}
+            for user_id, uuids in self.__data['shared_watch_index'].items()
+        }
+        self.__data['watch_share_events'] = {
+            uuid: events for uuid, events in self.__data['watch_share_events'].items() if uuid in existing
+        }
+
     def _after_load(self, version_tag):
         """Startup housekeeping once the datastore is loaded: the running version, missing IDs and tokens,
         and the password reset lockfile."""
@@ -263,6 +309,9 @@ class ChangeDetectionStore(DatastoreUpdatesMixin, FileSavingDataStore):
 
         # Validate proxies.json if it exists
         _ = self.proxy_list  # Just to test parsing
+
+        self._ensure_watch_ownership()
+        bootstrap_admin_from_environment(self)
 
         # Ensure app_guid exists (for datastores loaded from existing files)
         if 'app_guid' not in self.__data:
@@ -380,13 +429,22 @@ class ChangeDetectionStore(DatastoreUpdatesMixin, FileSavingDataStore):
         # Is saved as {uuid}/tag.json
         settings_copy['application']['tags'] = {}
 
-        return {
+        data = {
             'note': 'Settings file - watches are in {uuid}/watch.json, tags are in {uuid}/tag.json',
             'app_guid': self.__data.get('app_guid'),
             'settings': settings_copy,
             'build_sha': self.__data.get('build_sha'),
             'version_tag': self.__data.get('version_tag')
         }
+        for key in ('users', 'watch_owners', 'watch_share_events'):
+            data[key] = copy.deepcopy(self.__data.get(key) or {})
+        data['next_share_event_id'] = self.__data.get('next_share_event_id', 1)
+        for key in ('user_watch_index', 'shared_watch_index'):
+            data[key] = {
+                user_id: sorted(values)
+                for user_id, values in (self.__data.get(key) or {}).items()
+            }
+        return data
 
     def _save_settings(self):
         """
@@ -626,7 +684,15 @@ class ChangeDetectionStore(DatastoreUpdatesMixin, FileSavingDataStore):
         return d
 
     # Delete a single watch by UUID
-    def delete(self, uuid):
+    def _delete_watch_and_indexes(self, uuid):
+        owner_id = self.data.get('watch_owners', {}).pop(uuid, None)
+        if owner_id:
+            self.data.get('user_watch_index', {}).get(owner_id, set()).discard(uuid)
+        for shared in self.data.get('shared_watch_index', {}).values():
+            shared.discard(uuid)
+        self.data.get('watch_share_events', {}).pop(uuid, None)
+
+    def delete(self, uuid, commit_changes=True):
         """
         Delete a watch by UUID.
 
@@ -655,6 +721,12 @@ class ChangeDetectionStore(DatastoreUpdatesMixin, FileSavingDataStore):
 
                 # Clear the dict
                 self.__data['watching'] = {}
+                self.__data['watch_owners'] = {}
+                self.__data['user_watch_index'] = {}
+                self.__data['shared_watch_index'] = {}
+                self.__data['watch_share_events'] = {}
+                if commit_changes:
+                    self.commit()
 
                 # Mainly used for testing to allow all items to flush before running next test
                 time.sleep(1)
@@ -668,6 +740,9 @@ class ChangeDetectionStore(DatastoreUpdatesMixin, FileSavingDataStore):
 
                 # Remove from watching dict
                 del self.data['watching'][uuid]
+                self._delete_watch_and_indexes(uuid)
+                if commit_changes:
+                    self.commit()
 
                 # Send delete signal
                 watch_delete_signal = signal('watch_deleted')
@@ -683,15 +758,27 @@ class ChangeDetectionStore(DatastoreUpdatesMixin, FileSavingDataStore):
         with self.lock:
             extras = dict(self.data['watching'][uuid])
         # None when add_watch() refused it (e.g. PAGE_WATCH_LIMIT), having already flashed why
-        return self.add_watch(url=url, extras=extras)
+        new_uuid = self.add_watch(url=url, extras=extras)
+        if new_uuid:
+            owner_id = self.data.get('watch_owners', {}).get(uuid)
+            if owner_id:
+                assign_watch_owner(self, new_uuid, owner_id)
+                self.data['watching'][new_uuid].commit()
+                self.commit()
+        return new_uuid
 
-    def url_exists(self, url):
+    def url_exists(self, url, owner_id=None):
 
         # Snapshot under the lock: a large API import adds watches from a background
         # thread, and walking the live dict while it grows raises
         # "dictionary changed size during iteration".
         with self.lock:
-            watches = list(self.__data['watching'].values())
+            if owner_id is None:
+                watches = list(self.__data['watching'].values())
+            else:
+                owner_id = permissions.normalize_user_id(owner_id)
+                allowed = self.__data.get('user_watch_index', {}).get(owner_id, set())
+                watches = [watch for uuid, watch in self.__data['watching'].items() if uuid in allowed]
 
         url = url.lower()
         for watch in watches:
@@ -737,7 +824,7 @@ class ChangeDetectionStore(DatastoreUpdatesMixin, FileSavingDataStore):
             current=len(self.__data['watching']), limit=self.watch_limit
         )
 
-    def add_watch(self, url, tag='', extras=None, tag_uuids=None, save_immediately=True, seed_data_dir=None):
+    def add_watch(self, url, tag='', extras=None, tag_uuids=None, save_immediately=True, seed_data_dir=None, owner_id=None):
         """
         seed_data_dir: optional path to an existing directory (already in the watch's
         on-disk format, e.g. last-screenshot.png + elements.deflate) that becomes this
@@ -835,11 +922,13 @@ class ChangeDetectionStore(DatastoreUpdatesMixin, FileSavingDataStore):
                         logger.warning(f"Tag '{tag_name}' looks like a UUID but no such tag exists, skipping")
                         continue
 
-                tag_uuid = self.add_tag(tag_name)
+                from ..permissions import is_admin
+                tag_uuid = self.add_tag(tag_name) if is_admin(self, owner_id or DEFAULT_USER_ID) else None
+                if not tag_uuid:
+                    continue
                 # add_tag() returns False for a title it won't create - never let that into the list,
                 # a falsy entry blows up every lookup of watch['tags']
-                if tag_uuid:
-                    apply_extras['tags'].append(tag_uuid)
+                apply_extras['tags'].append(tag_uuid)
 
         # Or if UUIDs given directly
         if tag_uuids:
@@ -896,10 +985,13 @@ class ChangeDetectionStore(DatastoreUpdatesMixin, FileSavingDataStore):
         new_watch.ensure_data_dir_exists()
         with self.lock:
             self.__data['watching'][new_uuid] = new_watch
+            ensure_account_store(self)
+            assign_watch_owner(self, new_uuid, owner_id or DEFAULT_USER_ID)
 
         if save_immediately:
             # Save immediately using commit
             new_watch.commit()
+            self.commit()
             logger.debug(f"Saved new watch {new_uuid}")
 
         logger.debug(f"Added '{url}'")
@@ -921,7 +1013,7 @@ class ChangeDetectionStore(DatastoreUpdatesMixin, FileSavingDataStore):
             return None
         return target
 
-    def make_temporary_watch_active_watch(self, temp_uuid, url, tag='', extras=None):
+    def make_temporary_watch_active_watch(self, temp_uuid, url, tag='', extras=None, owner_id=None):
         """Promote a temporary add-watch snapshot into a real watch.
 
         The snapshot directory (datastore_path/temporary/{temp_uuid}, already holding
@@ -948,7 +1040,7 @@ class ChangeDetectionStore(DatastoreUpdatesMixin, FileSavingDataStore):
                 logger.debug(f"Promoting temporary watch {temp_uuid} with its recorded "
                              f"fetch_backend '{extras['fetch_backend']}'")
 
-        return self.add_watch(url=url, tag=tag, extras=extras, seed_data_dir=seed_dir)
+        return self.add_watch(url=url, tag=tag, extras=extras, seed_data_dir=seed_dir, owner_id=owner_id)
 
     def cleanup_temporary_watches(self, ttl_seconds=3600):
         """Remove orphaned snapshot dirs (user clicked Go but never submitted)."""

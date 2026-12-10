@@ -11,6 +11,14 @@ from changedetectionio.auth_decorator import login_optionally_required
 from changedetectionio.time_handler import default_timezone_name, is_within_schedule
 from changedetectionio import worker_pool
 from changedetectionio.llm.evaluator import get_llm_config as _get_llm_config
+from changedetectionio.permissions import (
+    can_read_watch,
+    can_write_watch,
+    current_user_id,
+    get_users,
+    multi_user_enabled,
+    shares_for_watch,
+)
 
 def construct_blueprint(datastore: ChangeDetectionStore, update_q, queuedWatchMetaData):
     edit_blueprint = Blueprint('ui_edit', __name__, template_folder="../ui/templates")
@@ -133,7 +141,10 @@ def construct_blueprint(datastore: ChangeDetectionStore, update_q, queuedWatchMe
         import importlib
 
         if uuid == 'first':
-            uuid = list(datastore.data['watching'].keys()).pop()
+            from changedetectionio.permissions import visible_watch_uuids
+            uuid = next(iter(visible_watch_uuids(datastore, current_user_id())), None)
+            if not uuid:
+                abort(404)
         # More for testing, possible to return the first/only
         if not datastore.data['watching'].keys():
             flash(gettext("No watches to edit"), "error")
@@ -142,6 +153,10 @@ def construct_blueprint(datastore: ChangeDetectionStore, update_q, queuedWatchMe
         if not uuid in datastore.data['watching']:
             flash(gettext("No watch with the UUID {} found.").format(uuid), "error")
             return redirect(url_for('watchlist.index'))
+        if not can_read_watch(datastore, uuid, current_user_id()):
+            abort(403)
+        if request.method == 'POST' and not can_write_watch(datastore, uuid, current_user_id()):
+            abort(403)
 
         switch_processor = request.args.get('switch_processor')
         if switch_processor:
@@ -486,6 +501,10 @@ def construct_blueprint(datastore: ChangeDetectionStore, update_q, queuedWatchMe
                 'fetch_route': _fetch_route_for_edit_page(watch, datastore, form),
                 # Same for the recheck interval and time schedule
                 'recheck_time_decided': _recheck_time_for_edit_page(watch, datastore),
+                'multi_user_enabled': multi_user_enabled(datastore),
+                'can_write_watch': can_write_watch(datastore, uuid, current_user_id()),
+                'share_recipients': sorted(user_id for user_id in get_users(datastore) if user_id != current_user_id()),
+                'active_shares': shares_for_watch(datastore, uuid),
             }
 
             included_content = None
@@ -519,7 +538,10 @@ def construct_blueprint(datastore: ChangeDetectionStore, update_q, queuedWatchMe
         import brotli
 
         if uuid == 'first':
-            uuid = list(datastore.data['watching'].keys()).pop()
+            from changedetectionio.permissions import visible_watch_uuids
+            uuid = next(iter(visible_watch_uuids(datastore, current_user_id())), None)
+            if not uuid:
+                abort(404)
         watch = datastore.data['watching'].get(uuid)
         if watch and watch.history.keys() and os.path.isdir(watch.data_dir):
             latest_filename = list(watch.history.keys())[-1]

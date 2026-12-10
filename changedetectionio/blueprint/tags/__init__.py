@@ -7,12 +7,19 @@ from changedetectionio.blueprint.tags.colour import safe_css_colour, tag_display
 from changedetectionio.store import ChangeDetectionStore
 from changedetectionio.flask_app import login_optionally_required
 from changedetectionio.llm.evaluator import get_llm_config as _get_llm_config, is_llm_features_disabled
+from changedetectionio.permissions import is_admin, iter_visible_watches, current_user_id
 
 
 from changedetectionio.model.Tag import group_name_has_separator
 
 def construct_blueprint(datastore: ChangeDetectionStore):
     tags_blueprint = Blueprint('tags', __name__, template_folder="templates")
+
+    def require_admin_in_multi_user():
+        from flask import abort
+        from changedetectionio.permissions import multi_user_enabled
+        if multi_user_enabled(datastore) and not is_admin(datastore, current_user_id()):
+            abort(403)
 
     # Used by any template that writes a tag colour into a <style> block
     tags_blueprint.add_app_template_filter(safe_css_colour, 'safe_css_colour')
@@ -30,7 +37,8 @@ def construct_blueprint(datastore: ChangeDetectionStore):
 
         from collections import Counter
 
-        tag_count = Counter(tag for watch in datastore.data['watching'].values() if watch.get('tags') for tag in watch['tags'])
+        tag_count = Counter(tag for _uuid, watch in iter_visible_watches(datastore, current_user_id())
+                            if watch.get('tags') for tag in watch['tags'])
 
         from changedetectionio import processors
         output = render_template("groups-overview.html",
@@ -49,6 +57,7 @@ def construct_blueprint(datastore: ChangeDetectionStore):
     @tags_blueprint.route("/add", methods=['POST'])
     @login_optionally_required
     def form_tag_add():
+        require_admin_in_multi_user()
         from .form import SingleTag
         add_form = SingleTag(request.form)
 
@@ -76,6 +85,7 @@ def construct_blueprint(datastore: ChangeDetectionStore):
     @tags_blueprint.route("/mute/<uuid_str:uuid>", methods=['POST'])
     @login_optionally_required
     def mute(uuid):
+        require_admin_in_multi_user()
         tag = datastore.data['settings']['application']['tags'].get(uuid)
         if tag:
             tag['notification_muted'] = not tag['notification_muted']
@@ -91,6 +101,7 @@ def construct_blueprint(datastore: ChangeDetectionStore):
     @tags_blueprint.route("/delete/<uuid_str:uuid>", methods=['POST'])
     @login_optionally_required
     def delete(uuid):
+        require_admin_in_multi_user()
         # Delete the tag from settings immediately
         if datastore.data['settings']['application']['tags'].get(uuid):
             del datastore.data['settings']['application']['tags'][uuid]
@@ -100,7 +111,7 @@ def construct_blueprint(datastore: ChangeDetectionStore):
             """Background thread to remove tag from watches - discarded after completion."""
             removed_count = 0
             try:
-                for watch_uuid, watch in datastore.data['watching'].items():
+                for watch_uuid, watch in iter_visible_watches(datastore, current_user_id()):
                     if watch.get('tags') and tag_uuid in watch['tags']:
                         watch['tags'].remove(tag_uuid)
                         watch.commit()
@@ -118,12 +129,13 @@ def construct_blueprint(datastore: ChangeDetectionStore):
     @tags_blueprint.route("/unlink/<uuid_str:uuid>", methods=['POST'])
     @login_optionally_required
     def unlink(uuid):
+        require_admin_in_multi_user()
         # Unlink tag from all watches in background thread to avoid blocking
         def unlink_tag_background(tag_uuid):
             """Background thread to unlink tag from watches - discarded after completion."""
             unlinked_count = 0
             try:
-                for watch_uuid, watch in datastore.data['watching'].items():
+                for watch_uuid, watch in iter_visible_watches(datastore, current_user_id()):
                     if watch.get('tags') and tag_uuid in watch['tags']:
                         watch['tags'].remove(tag_uuid)
                         watch.commit()
@@ -141,6 +153,7 @@ def construct_blueprint(datastore: ChangeDetectionStore):
     @tags_blueprint.route("/delete_all", methods=['POST'])
     @login_optionally_required
     def delete_all():
+        require_admin_in_multi_user()
 
         for tag_uuid in list(datastore.data['settings']['application']['tags'].keys()):
 # TagsDict 'del' handler will remove the dir
@@ -152,7 +165,7 @@ def construct_blueprint(datastore: ChangeDetectionStore):
             """Background thread to clear tags from all watches - discarded after completion."""
             cleared_count = 0
             try:
-                for watch_uuid, watch in datastore.data['watching'].items():
+                for watch_uuid, watch in iter_visible_watches(datastore, current_user_id()):
                     watch['tags'] = []
                     watch.commit()
                     cleared_count += 1
@@ -246,7 +259,7 @@ def construct_blueprint(datastore: ChangeDetectionStore):
         # Watches whose URL currently matches this tag's pattern
         matching_watches = {
             w_uuid: watch
-            for w_uuid, watch in datastore.data['watching'].items()
+            for w_uuid, watch in iter_visible_watches(datastore, current_user_id())
             if default.matches_url(watch.get('url', ''))
         }
 
@@ -268,6 +281,7 @@ def construct_blueprint(datastore: ChangeDetectionStore):
     @tags_blueprint.route("/edit/<uuid_str:uuid>", methods=['POST'])
     @login_optionally_required
     def form_tag_edit_submit(uuid):
+        require_admin_in_multi_user()
         from changedetectionio.blueprint.tags.form import group_restock_settings_form
         if uuid == 'first':
             uuid = list(datastore.data['settings']['application']['tags'].keys()).pop()

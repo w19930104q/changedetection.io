@@ -5,6 +5,7 @@ from loguru import logger
 from changedetectionio.store import ChangeDetectionStore
 from changedetectionio.auth_decorator import login_optionally_required
 from changedetectionio import worker_pool
+from changedetectionio.permissions import current_user_id
 
 
 def run_preloaded_first_check(datastore, uuid):
@@ -84,7 +85,7 @@ def construct_blueprint(datastore: ChangeDetectionStore, update_q, queuedWatchMe
             return redirect(url_for('watchlist.index'))
 
         url = request.form.get('url').strip()
-        if datastore.url_exists(url):
+        if datastore.url_exists(url, current_user_id()):
             flash(gettext('Warning, URL {} already exists').format(url), "notice")
 
         add_paused = request.form.get('edit_and_watch_submit_button') != None
@@ -116,6 +117,7 @@ def construct_blueprint(datastore: ChangeDetectionStore, update_q, queuedWatchMe
             url=url,
             tag=request.form.get('tags', '').strip(),
             extras=extras,
+            owner_id=current_user_id(),
         )
 
         if new_uuid:

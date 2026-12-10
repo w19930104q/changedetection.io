@@ -96,6 +96,35 @@
         </ul>
     </div>
 
+    {% if multi_user_enabled and can_write_watch %}
+    <section class="inner" aria-labelledby="watch-sharing-title">
+        <h3 id="watch-sharing-title">{{ _('Read-only sharing') }}</h3>
+        <form class="pure-form" method="post" action="{{ url_for('shares.share_watch', uuid=uuid) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <select name="recipient_id" required>
+                {% for recipient in share_recipients %}
+                <option value="{{ recipient }}">{{ recipient }}</option>
+                {% endfor %}
+            </select>
+            <button class="pure-button pure-button-primary" type="submit">{{ _('Share read-only') }}</button>
+        </form>
+        <ul>
+            {% for share in active_shares %}
+            <li>
+                {{ share.recipient.id }}
+                <form method="post" action="{{ url_for('shares.revoke_share', uuid=uuid) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="recipient_id" value="{{ share.recipient.id }}">
+                    <button class="pure-button button-small" type="submit">{{ _('Revoke') }}</button>
+                </form>
+            </li>
+            {% else %}
+            <li>{{ _('Not shared with anyone.') }}</li>
+            {% endfor %}
+        </ul>
+    </section>
+    {% endif %}
+
     <div class="box-wrap inner">
         <form class="pure-form pure-form-stacked"
               action="{{ url_for('ui.ui_edit.edit_page', uuid=uuid, next = request.args.get('next'), unpause_on_save = request.args.get('unpause_on_save'), tag = request.args.get('tag')) }}" method="POST">
@@ -618,8 +647,8 @@ Math: {{ 1 + 1 }}") }}
             </div>
             <div id="actions">
                 <div class="pure-control-group">
-                    {{ render_button(form.save_button) }}
-                    <a href="{{url_for('ui.form_delete', uuid=uuid)}}"
+                    {% if can_write_watch %}{{ render_button(form.save_button) }}{% endif %}
+                    {% if can_write_watch %}<a href="{{url_for('ui.form_delete', uuid=uuid)}}"
                        class="pure-button button-error"
                        data-method="POST"
                        data-requires-confirm
@@ -637,7 +666,7 @@ Math: {{ 1 + 1 }}") }}
                        data-confirm-button="{{ _('Clear History') }}">{{ _('Clear History') }}</a>{% endif %}
                     <a href="{{url_for('ui.form_clone', uuid=uuid)}}"
                        data-method="POST"
-                       class="pure-button">{{ _('Clone & Edit') }}</a>
+                       class="pure-button">{{ _('Clone & Edit') }}</a>{% endif %}
                  <a href="{{ url_for('rss.rss_single_watch', uuid=uuid, token=app_rss_token)}}"><img alt="{{ _('RSS Feed for this watch') }}" style="padding: .5em 1em;" src="{{url_for('static_content', group='images', filename='generic_feed-icon.svg')}}" height="15"></a>
                 </div>
             </div>

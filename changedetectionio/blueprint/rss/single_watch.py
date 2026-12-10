@@ -37,13 +37,19 @@ def construct_single_watch_routes(rss_blueprint, datastore):
             return error
 
         rss_content_format = datastore.data['settings']['application'].get('rss_content_format')
+        from changedetectionio.permissions import can_read_watch, rss_actor, visible_watch_uuids
+        actor = rss_actor(datastore, request)
 
         if uuid == 'first':
-            uuid = list(datastore.data['watching'].keys()).pop()
+            uuid = next(iter(visible_watch_uuids(datastore, actor)), None)
+            if not uuid:
+                return Response(_l("Watch not found"), status=404, mimetype='text/plain')
         # Get the watch by UUID
         watch = datastore.data['watching'].get(uuid)
         if not watch:
             return Response(_l("Watch with UUID %(uuid)s not found", uuid=uuid), status=404, mimetype='text/plain')
+        if not can_read_watch(datastore, uuid, actor):
+            return Response(_l("Forbidden"), status=403, mimetype='text/plain')
 
         # Check if watch has at least 2 history snapshots
         dates = list(watch.history.keys())

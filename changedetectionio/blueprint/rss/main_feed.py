@@ -50,7 +50,9 @@ def construct_main_feed_routes(rss_blueprint, datastore):
         sorted_watches = []
 
         # @todo needs a .itemsWithTag() or something - then we can use that in Jinaj2 and throw this away
-        for uuid, watch in datastore.data['watching'].items():
+        from changedetectionio.permissions import iter_visible_watches, rss_actor
+        actor = rss_actor(datastore, request)
+        for uuid, watch in iter_visible_watches(datastore, actor):
             # @todo tag notification_muted skip also (improve Watch model)
             if datastore.data['settings']['application'].get('rss_hide_muted_watches') and watch.get('notification_muted'):
                 continue

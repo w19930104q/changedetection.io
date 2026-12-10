@@ -201,11 +201,14 @@ class SignalHandler:
     def _emit_global_counters(self):
         """The counters every page shows, whichever watches it lists. Loops over every watch, see emit_global_counters."""
         from changedetectionio import worker_pool
+        from changedetectionio.permissions import current_user_id, iter_visible_watches
 
-        errored_count = sum(1 for w in self.datastore.data['watching'].values() if w.get('last_error'))
+        visible = list(iter_visible_watches(self.datastore, current_user_id()))
+        errored_count = sum(1 for _uuid, w in visible if w.get('last_error'))
+        unread_count = sum(1 for _uuid, w in visible if w.history_n >= 2 and not w.viewed)
         self.socketio_instance.emit("general_stats_update", {
             'count_errors': errored_count,
-            'unread_changes_count': self.datastore.unread_changes_count,
+            'unread_changes_count': unread_count,
         })
         # The set of running UUIDs changes exactly when a worker claims/releases a watch, and the watch signal
         # fires at both of those moments.
@@ -341,7 +344,11 @@ def socket_client_is_allowed(datastore):
     since been changed, is not a login any more (see User.get_id() for how the login follows the password)."""
     from flask_login import current_user
 
-    has_password_enabled = datastore.data['settings']['application'].get('password') or os.getenv("SALTED_PASS", False)
+    from changedetectionio.permissions import multi_user_enabled
+
+    has_password_enabled = (multi_user_enabled(datastore)
+                            or datastore.data['settings']['application'].get('password')
+                            or os.getenv("SALTED_PASS", False))
     return not has_password_enabled or current_user.is_authenticated
 
 
@@ -581,6 +588,12 @@ def init_socketio(app, datastore):
         from flask import request
         sid = getattr(request, 'sid', None)
 
+        from changedetectionio.permissions import can_write_watch, current_user_id
+        actor = current_user_id()
+        if any(not can_write_watch(datastore, uuid, actor) for uuid in data.get('uuids', [])):
+            socketio.emit('toast', {'message': 'Forbidden', 'type': 'error'}, to=sid)
+            return
+
         def run_operation():
             """Run the operation in a background thread to avoid blocking the socket.io event loop"""
             try:
@@ -611,6 +624,7 @@ def init_socketio(app, datastore):
         """The page lists the watches it is showing, from then on it gets the per-watch events for those only."""
         from flask_socketio import join_room
         from changedetectionio.blueprint.watchlist.filters import NO_GROUP
+        from changedetectionio.permissions import can_read_watch, current_user_id
 
         uuids = (data or {}).get('uuids')
         if not isinstance(uuids, list):
@@ -631,8 +645,9 @@ def init_socketio(app, datastore):
             from changedetectionio import processors
             if rows_processor not in processors.get_processor_badge_texts():
                 rows_processor = ''
+        actor = current_user_id()
         for uuid in uuids[:MAX_WATCH_SUBSCRIPTIONS]:
-            if isinstance(uuid, str) and uuid in watching:
+            if isinstance(uuid, str) and uuid in watching and can_read_watch(datastore, uuid, actor):
                 join_room(watch_room(uuid))
                 if rows_for is not None:
                     join_room(watch_row_room(uuid, rows_for, url_prefix, rows_processor))

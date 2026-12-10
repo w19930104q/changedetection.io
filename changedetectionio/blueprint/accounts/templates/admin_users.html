@@ -1,0 +1,46 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="ui container">
+  <h2>{{ _('Users') }}</h2>
+  <table class="pure-table">
+    <thead><tr><th>{{ _('User') }}</th><th>{{ _('Role') }}</th><th>{{ _('Owned') }}</th><th>{{ _('Shared to user') }}</th><th></th></tr></thead>
+    <tbody>
+    {% for user in users %}
+      <tr>
+        <td>{{ user.id }}</td>
+        <td>{{ user.role }}</td>
+        <td>{{ user.owned_count }}</td>
+        <td>{{ user.shared_count }}</td>
+        <td>
+          {% if user.id != current_user.id %}
+          <form method="post" action="{{ url_for('accounts.delete_user', user_id=user.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input name="transfer_to" placeholder="{{ _('Transfer watches to (optional)') }}">
+            <button class="pure-button" type="submit">{{ _('Delete user') }}</button>
+          </form>
+          <form method="post" action="{{ url_for('accounts.reset_api_key', user_id=user.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="pure-button" type="submit">{{ _('Reset API key') }}</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+
+  <h3>{{ _('Create user') }}</h3>
+  <form class="pure-form pure-form-aligned" method="post" action="{{ url_for('accounts.users') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>{{ _('Username or email') }} <input name="user_id" required minlength="3"></label>
+    <label>{{ _('Password') }} <input name="password" type="password" required minlength="8"></label>
+    <label>{{ _('Role') }}
+      <select name="role">
+        <option value="user">user</option>
+        <option value="admin">admin</option>
+      </select>
+    </label>
+    <button class="pure-button pure-button-primary" type="submit">{{ _('Create') }}</button>
+  </form>
+</div>
+{% endblock %}

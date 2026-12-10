@@ -193,6 +193,8 @@ class Import(Resource):
             except ValidationError as e:
                 return f"Invalid notification_urls: {str(e)}", 400
 
+        from changedetectionio.permissions import current_user_id
+        owner_id = current_user_id()
         urls = request.get_data().decode('utf8').splitlines()
         # Clean and validate URLs upfront
         urls_to_import = []
@@ -206,7 +208,7 @@ class Import(Resource):
                 return f"Invalid or unsupported URL - {url}", 400
 
             # Check for duplicates if dedupe is enabled
-            if dedupe and self.datastore.url_exists(url):
+            if dedupe and self.datastore.url_exists(url, owner_id):
                 continue
 
             urls_to_import.append(url)
@@ -224,7 +226,7 @@ class Import(Resource):
         if len(urls_to_import) < IMPORT_SWITCH_TO_BACKGROUND_THRESHOLD:
             added = []
             for url in urls_to_import:
-                new_uuid = self.datastore.add_watch(url=url, extras=extras, tag=tags, tag_uuids=tag_uuids)
+                new_uuid = self.datastore.add_watch(url=url, extras=extras, tag=tags, tag_uuids=tag_uuids, owner_id=owner_id)
                 added.append(new_uuid)
             return added, 200
 
@@ -232,6 +234,7 @@ class Import(Resource):
         else:
             import threading
             from loguru import logger
+            owner_id = current_user_id()
 
             def import_watches_background():
                 """Background thread to import watches - discarded after completion."""
@@ -239,7 +242,8 @@ class Import(Resource):
                     added_count = 0
                     for url in urls_to_import:
                         try:
-                            self.datastore.add_watch(url=url, extras=extras, tag=tags, tag_uuids=tag_uuids)
+                            self.datastore.add_watch(url=url, extras=extras, tag=tags, tag_uuids=tag_uuids,
+                                                      owner_id=owner_id)
                             added_count += 1
                         except Exception as e:
                             logger.error(f"Error importing URL {url}: {e}")

@@ -13,6 +13,7 @@ from loguru import logger
 import copy
 
 from . import validate_openapi_request, strip_internal_api_fields, get_processor_api_fields
+from ..permissions import can_read_watch, can_write_watch, current_user_id, iter_visible_watches
 from ..notification import valid_notification_formats
 from ..notification.handler import newline_re
 
@@ -91,6 +92,9 @@ class Watch(Resource):
         watch_obj = self.datastore.data['watching'].get(uuid)
         if not watch_obj:
             abort(404, message='No watch exists with the UUID of {}'.format(uuid))
+        actor = current_user_id()
+        if not can_read_watch(self.datastore, uuid, actor):
+            abort(403, message='Forbidden')
 
         # Create a dict copy for JSON response (with lock for thread safety)
         # This is much faster than deepcopy and doesn't copy the datastore reference
@@ -101,21 +105,31 @@ class Watch(Resource):
             watch = dict(watch_obj)
 
         if request.args.get('recheck'):
+            if not can_write_watch(self.datastore, uuid, actor):
+                abort(403, message='Forbidden')
             worker_pool.queue_item_async_safe(self.update_q, queuedWatchMetaData.PrioritizedItem(priority=1, item={'uuid': uuid}))
             return "OK", 200
         if request.args.get('paused', '') == 'paused':
+            if not can_write_watch(self.datastore, uuid, actor):
+                abort(403, message='Forbidden')
             watch_obj.pause()
             watch_obj.commit()
             return "OK", 200
         elif request.args.get('paused', '') == 'unpaused':
+            if not can_write_watch(self.datastore, uuid, actor):
+                abort(403, message='Forbidden')
             watch_obj.unpause()
             watch_obj.commit()
             return "OK", 200
         if request.args.get('muted', '') == 'muted':
+            if not can_write_watch(self.datastore, uuid, actor):
+                abort(403, message='Forbidden')
             watch_obj.mute()
             watch_obj.commit()
             return "OK", 200
         elif request.args.get('muted', '') == 'unmuted':
+            if not can_write_watch(self.datastore, uuid, actor):
+                abort(403, message='Forbidden')
             watch_obj.unmute()
             watch_obj.commit()
             return "OK", 200
@@ -142,6 +156,8 @@ class Watch(Resource):
         """Delete a watch and related history."""
         if not self.datastore.data['watching'].get(uuid):
             abort(400, message='No watch exists with the UUID of {}'.format(uuid))
+        if not can_write_watch(self.datastore, uuid, current_user_id()):
+            abort(403, message='Forbidden')
 
         self.datastore.delete(uuid)
         return 'OK', 204
@@ -153,6 +169,8 @@ class Watch(Resource):
         from changedetectionio.api.operations import ApiError, update_watch
         if not self.datastore.data['watching'].get(uuid):
             abort(404, message='No watch exists with the UUID of {}'.format(uuid))
+        if not can_write_watch(self.datastore, uuid, current_user_id()):
+            abort(403, message='Forbidden')
         try:
             update_watch(self.datastore, uuid, request.json)
         except ApiError as e:
@@ -174,6 +192,8 @@ class WatchHistory(Resource):
         watch = self.datastore.data['watching'].get(uuid)
         if not watch:
             abort(404, message='No watch exists with the UUID of {}'.format(uuid))
+        if not can_read_watch(self.datastore, uuid, current_user_id()):
+            abort(403, message='Forbidden')
         return watch.history, 200
 
     # Delete all history/snapshots for a watch, but keep the watch itself
@@ -184,6 +204,8 @@ class WatchHistory(Resource):
         """Clear all snapshot history for a watch (the watch itself is kept)."""
         if not self.datastore.data['watching'].get(uuid):
             abort(404, message='No watch exists with the UUID of {}'.format(uuid))
+        if not can_write_watch(self.datastore, uuid, current_user_id()):
+            abort(403, message='Forbidden')
 
         # Same call as the UI "Clear history" button - wipes snapshots/screenshots and
         # resets last_checked etc, while preserving the watch and its processor config
@@ -203,6 +225,10 @@ class WatchSingleHistory(Resource):
         watch = self.datastore.data['watching'].get(uuid)
         if not watch:
             abort(404, message=f"No watch exists with the UUID of {uuid}")
+        if not can_read_watch(self.datastore, uuid, current_user_id()):
+            abort(403, message='Forbidden')
+        if not can_read_watch(self.datastore, uuid, current_user_id()):
+            abort(403, message='Forbidden')
 
         if not len(watch.history):
             abort(404, message=f"Watch found but no history exists for the UUID {uuid}")
@@ -275,6 +301,8 @@ class WatchHistoryDiff(Resource):
         watch = self.datastore.data['watching'].get(uuid)
         if not watch:
             abort(404, message=f"No watch exists with the UUID of {uuid}")
+        if not can_read_watch(self.datastore, uuid, current_user_id()):
+            abort(403, message='Forbidden')
 
         if not len(watch.history):
             abort(404, message=f"Watch found but no history exists for the UUID {uuid}")
@@ -409,7 +437,7 @@ class CreateWatch(Resource):
         """Create a single watch."""
         from changedetectionio.api.operations import ApiError, create_watch
         try:
-            new_uuid = create_watch(self.datastore, request.get_json())
+            new_uuid = create_watch(self.datastore, request.get_json(), owner_id=current_user_id())
         except ApiError as e:
             return e.message, e.status
         # Dont queue because the scheduler will check that it hasnt been checked before anyway
@@ -423,7 +451,8 @@ class CreateWatch(Resource):
 
         tag_limit = request.args.get('tag', '').lower()
         with_errors = request.args.get('with_errors') == '1'
-        for uuid, watch in self.datastore.data['watching'].items():
+        actor = current_user_id()
+        for uuid, watch in iter_visible_watches(self.datastore, actor):
             # Watch tags by name (replace the other calls?)
             tags = self.datastore.get_all_tags_for_watch(uuid=uuid)
             if tag_limit and not any(v.get('title').lower() == tag_limit for k, v in tags.items()):

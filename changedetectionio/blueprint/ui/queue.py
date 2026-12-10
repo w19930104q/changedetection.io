@@ -55,16 +55,22 @@ def _per_page(datastore):
 def _snapshot(datastore, update_q, page=1, per_page=50):
     """Snapshot the queue + worker state into a JSON-friendly dict, paginating queued items."""
     from changedetectionio import worker_pool
+    from changedetectionio.permissions import current_user_id, visible_watch_uuids
+
+    allowed = visible_watch_uuids(datastore, current_user_id())
 
     summary = update_q.get_queue_summary()
     running_uuids = worker_pool.get_running_uuids()
     worker_count = worker_pool.get_worker_count()
 
     offset = max(0, (page - 1) * per_page)
-    paged = update_q.get_all_queued_uuids(limit=per_page, offset=offset)
+    visible_queued = [uuid for uuid in update_q.get_queued_uuids() if uuid in allowed]
+    paged = {'items': [{'uuid': uuid} for uuid in visible_queued[offset:offset + per_page]]}
 
     queued_items = []
     for entry in paged.get('items', []):
+        if entry['uuid'] not in allowed:
+            continue
         info = _watch_brief(datastore, entry['uuid'])
         info['position'] = entry['position']
         info['priority'] = entry['priority']
@@ -74,10 +80,12 @@ def _snapshot(datastore, update_q, page=1, per_page=50):
 
     running_items = []
     for uuid in running_uuids:
+        if uuid not in allowed:
+            continue
         info = _watch_brief(datastore, uuid)
         info['started_at'] = worker_pool.get_uuid_started_at(uuid)
         running_items.append(info)
-    total_queued = summary.get('total_items', 0)
+    total_queued = len(visible_queued)
 
     return {
         'worker_count': worker_count,
@@ -133,6 +141,10 @@ def construct_blueprint(datastore: ChangeDetectionStore, update_q):
     @queue_blueprint.route("/queue/clear", methods=['POST'])
     @login_optionally_required
     def queue_clear():
+        from changedetectionio.permissions import is_admin, multi_user_enabled
+        if multi_user_enabled(datastore) and not is_admin(datastore):
+            from flask import abort
+            abort(403)
         before = update_q.qsize()
         update_q.clear()
         flash(gettext("Queue cleared ({} items removed).").format(before))

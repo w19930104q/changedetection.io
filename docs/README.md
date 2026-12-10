@@ -1,5 +1,7 @@
 Directory of docs
 
+- [Multi-user watch permissions](./multi-user-permissions.md)
+
 ## Regenerating API Documentation
 
 ### Modern Interactive API Docs (Recommended)

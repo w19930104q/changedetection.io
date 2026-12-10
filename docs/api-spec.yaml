@@ -301,7 +301,9 @@ components:
       in: header
       name: x-api-key
       description: |
-        API key for authentication. You can find your API key in the changedetection.io dashboard under Settings > API.
+        API key for authentication. In single-account deployments this is the instance key under Settings > API.
+        In multi-account deployments this is the caller's per-user API key and limits watch reads/writes to that
+        user's owned and explicitly shared watches; shared watches are read-only.
         
         Enter your API key in the "Authorize" button above to automatically populate all code examples.
 
